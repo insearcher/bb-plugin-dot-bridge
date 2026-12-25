@@ -32,6 +32,9 @@
     "category": "agents-and-providers",
     "secondaryCategories": [
       "cloud-and-remote"
+    ],
+    "screenshots": [
+      "./screenshots/settings.png"
     ]
   },
   "scripts": {

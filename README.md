@@ -33,6 +33,8 @@ OpenAI does not document how Dot uses custom tools during calls. It works today 
 5. In ChatGPT, open **Plugins**, press **+** and choose **Add custom MCP server**. Select **Tunnel** as the connection, your tunnel, and no authentication.
 6. Call Dot and ask what is going on in BB.
 
+![Settings of Dot Bridge: OpenAI API key, tunnel ID, open threads and task sending](screenshots/settings.png)
+
 `bb dot-bridge status` should say `Tunnel: connected to OpenAI`.
 
 On the first start the plugin downloads OpenAI's open source [tunnel client](https://github.com/openai/tunnel-client) from its GitHub release and checks it against a checksum stored in this repository. The client connects outwards, so no port is opened.
