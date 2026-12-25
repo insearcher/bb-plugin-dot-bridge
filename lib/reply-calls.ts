@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { titleOf, type Granted } from "./desk.ts";
+import { invitationTitle, type Granted } from "./desk.ts";
 import { completedReply, type Reply } from "./last-report.ts";
 
 const maxEventAge = 60_000;
@@ -10,17 +10,25 @@ export function replyCalls(
   allowed: Granted,
   enabled: () => Promise<boolean>,
   connected: () => Promise<boolean>,
-  invite: (title: string, signal: AbortSignal) => Promise<boolean>,
-  launch: (signal: AbortSignal) => Promise<string>,
+  invite: (
+    title: string,
+    signal: AbortSignal,
+    threadId: string,
+  ) => Promise<boolean>,
+  launch: (
+    signal: AbortSignal,
+    reply: Reply,
+    title?: string | null,
+  ) => Promise<string>,
 ) {
   let session = new AbortController();
-  let current: Reply | undefined;
+  let current: { reply: Reply; acceptedAt: number } | undefined;
   let pending = Promise.resolve();
   let outcome = "waiting for a reply";
   const seen = new Map<string, number>();
   const recent = () =>
-    current && Date.now() - current.completedAt < lifetime
-      ? current
+    current && Date.now() - current.acceptedAt < lifetime
+      ? current.reply
       : undefined;
 
   function reset() {
@@ -45,7 +53,7 @@ export function replyCalls(
     }
     if (signal.aborted) return;
     outcome = "incoming call";
-    const accepted = await invite(titleOf(source), signal);
+    const accepted = await invite(invitationTitle(source), signal, source.id);
     if (signal.aborted) return;
     if (!accepted) {
       outcome = "dismissed";
@@ -70,12 +78,13 @@ export function replyCalls(
     }
     outcome = "starting Dot";
     const previous = current;
-    current = reply;
+    current = { reply, acceptedAt: Date.now() };
     try {
-      const status = await launch(signal);
+      const status = await launch(signal, reply, open.title);
       if (round.aborted) return;
       outcome = status;
-      if (status === "requested" || status === "active") return;
+      if (status === "requested" || status === "requested-without-message")
+        return;
       bb.log.warn("Dot call skipped: " + status);
     } catch {
       if (!round.aborted) {
@@ -83,7 +92,7 @@ export function replyCalls(
         bb.log.warn("Could not start the Dot voice call.");
       }
     }
-    if (current === reply) current = previous;
+    if (current?.reply === reply) current = previous;
   }
 
   bb.events.on("thread.idle", async ({ thread }) => {

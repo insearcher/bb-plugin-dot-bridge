@@ -8,12 +8,12 @@ Dot Bridge answers MCP requests at `/api/v1/plugins/dot-bridge/http/mcp`. BB req
 
 ## Tools
 
-| Tool           | What it does                                                         |
-| -------------- | -------------------------------------------------------------------- |
-| `bb_overview`  | Counts working agents and lists up to 15 threads, waiting ones first |
-| `bb_thread`    | State of one thread                                                  |
-| `bb_report`    | Last finished report of a thread, up to 6,000 characters             |
-| `bb_task_send` | Sends a task to a thread                                             |
+| Tool           | What it does                                                      |
+| -------------- | ----------------------------------------------------------------- |
+| `bb_overview`  | Lists up to 15 threads outside incoming calls, waiting ones first |
+| `bb_thread`    | State of one thread                                               |
+| `bb_report`    | Last finished report of a thread, up to 6,000 characters          |
+| `bb_task_send` | Sends a task to a thread                                          |
 
 The last one exists only while **Let Dot send tasks** is on. It is marked as a tool that changes something, so ChatGPT may ask for its own approval.
 
@@ -29,11 +29,13 @@ The report is the final message of the last completed turn. Messages written dur
 
 The optional Windows listener uses `thread.idle` and checks the event history for a recent successful turn with a root message even if the notification omits the answer text. The thread must be allowed and the tunnel connected. Each distinct completion joins a queue so that one invitation appears at a time. Duplicate events for the same thread, turn and completion sequence are ignored. Changing access, connection or call settings cancels pending invitations.
 
-The sidebar phone control and plugin settings share `callOnReply`. The WPF window receives only the thread title as its display text. Its default outcome is decline, including when it closes or times out after 30 seconds. Disabling invitations aborts the window process.
+The sidebar phone control and plugin settings share `callOnReply`. The WPF window shows the thread ID and title. When the title is missing, the local window uses BB's fallback label. The bridge excludes this label from the automatic message and MCP responses because it can contain the start of a conversation. Closing or ignoring the window declines the invitation. Disabling invitations aborts the window process.
 
 Only after the user answers does the plugin recheck thread access, the exact reply and the tunnel, then activate the packaged ChatGPT app with `codex://dots`. It checks for a unique enabled **Start call** toggle in the window header and only toggles it from the off state. The diagnostic command opens Dot directly and stops before that action. A request to start a call does not guarantee that ChatGPT connected it.
 
-The plugin keeps the thread ID, turn ID, completion sequence and time in memory for up to ten minutes. An unnamed `bb_report` resolves that reference against current permissions and rereads the matching turn. This also applies to other authorized MCP clients using this bridge. Explicit thread requests keep their usual meaning.
+Before starting voice, the bridge looks for one visible Dot editor with a disabled send button in the verified ChatGPT window. It submits a notice only if the editor matches the prepared message and focus stayed in place or moved to ChatGPT. The notice identifies the thread and asks Dot to call `bb_report`. If this step is skipped, voice can still use the same MCP context.
+
+The bridge keeps the thread ID, turn ID, completion sequence and time in memory for up to ten minutes from pickup. During this interval `bb_overview`, `bb_thread` and `bb_report` all reread only that completion, including for clients with cached tool descriptions. They never list other threads. Task dispatch checks the same thread and rejects a different recipient. The scope applies to all authorized MCP clients using this bridge.
 
 ## Sending once
 

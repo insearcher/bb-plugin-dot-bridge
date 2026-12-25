@@ -7,7 +7,7 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Dot · BB"
-  Width="360" Height="390" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
+  Width="404" Height="430" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
   ShowActivated="False" Topmost="True" AllowsTransparency="True" Background="Transparent"
   Foreground="White" FontFamily="Segoe UI" UseLayoutRounding="True">
   <Border Name="Card" Margin="14" CornerRadius="26" BorderThickness="1" BorderBrush="#42505C" TextElement.Foreground="White" TextElement.FontFamily="Segoe UI">
@@ -39,7 +39,7 @@ $xaml = @'
     <Grid>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="20,18,0,0">
         <Ellipse Width="6" Height="6" Fill="#78E4CA"/>
-        <TextBlock Text="BB  /  DOT BRIDGE" Foreground="#BBCCD4" FontSize="10" FontWeight="SemiBold" Margin="8,0,0,0"/>
+        <TextBlock Name="Reference" Foreground="#BBCCD4" FontSize="11" FontWeight="SemiBold" Margin="8,0,0,0"/>
       </StackPanel>
       <Button Name="Close" Width="26" Height="26" Margin="0,12,14,0" HorizontalAlignment="Right" VerticalAlignment="Top" Background="#16FFFFFF" ToolTip="Закрыть" AutomationProperties.Name="Закрыть">
         <Path Data="M0,0 L9,9 M9,0 L0,9" Stroke="#CFD9DE" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
@@ -60,9 +60,11 @@ $xaml = @'
         <Path Stroke="#103340" StrokeThickness="4.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M2,13 V19 M10,7 V25 M18,1 V31 M26,9 V23 M34,12 V20"/>
       </Grid>
       <TextBlock Text="Dot" VerticalAlignment="Top" Margin="0,151,0,0" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="29"/>
-      <TextBlock Text="Входящий вызов" VerticalAlignment="Top" Margin="0,191,0,0" HorizontalAlignment="Center" Foreground="#83E3D3" FontSize="14"/>
-      <TextBlock Name="Thread" TextTrimming="CharacterEllipsis" TextAlignment="Center" Margin="25,216,25,0" VerticalAlignment="Top" Foreground="#C3CCD7" FontSize="13"/>
-      <UniformGrid Rows="1" Columns="2" Margin="38,252,38,0" VerticalAlignment="Top">
+      <TextBlock Text="Звонок по треду" VerticalAlignment="Top" Margin="0,192,0,0" HorizontalAlignment="Center" Foreground="#83E3D3" FontSize="14"/>
+      <Grid Margin="22,218,22,0" Height="50" VerticalAlignment="Top">
+        <TextBlock Name="Thread" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" TextAlignment="Center" LineHeight="24" LineStackingStrategy="BlockLineHeight" MaxHeight="48" VerticalAlignment="Center" Foreground="#F3F8FC" FontWeight="SemiBold" FontSize="18"/>
+      </Grid>
+      <UniformGrid Rows="1" Columns="2" Margin="54,288,54,0" VerticalAlignment="Top">
         <StackPanel HorizontalAlignment="Center">
           <Button Name="Decline" AutomationProperties.Name="Отклонить" Background="#EB5063" Width="56" Height="56">
             <Path Fill="White" Width="26" Height="12" Stretch="Fill" Data="M0,8 Q2,1 13,1 Q24,1 26,8 L25,10 Q24,11 19,10 L18,6 Q13,4 8,6 L7,10 Q2,11 1,10 Z"/>
@@ -81,7 +83,9 @@ $xaml = @'
 </Window>
 '@
 $window = [Windows.Markup.XamlReader]::Parse($xaml)
+$window.FindName('Reference').Text = $env:DOT_BRIDGE_REFERENCE
 $window.FindName('Thread').Text = $env:DOT_BRIDGE_THREAD
+$window.FindName('Thread').ToolTip = $env:DOT_BRIDGE_THREAD
 $window.Left = ([Windows.SystemParameters]::PrimaryScreenWidth - $window.Width) / 2
 $window.Top = ([Windows.SystemParameters]::PrimaryScreenHeight - $window.Height) / 2
 $window.Tag = 'declined'
@@ -126,9 +130,14 @@ try {
 return $window.Tag
 `;
 
-export async function incomingCall(title: string, signal: AbortSignal) {
+export async function incomingCall(
+  title: string,
+  signal: AbortSignal,
+  threadId?: string,
+) {
   if (process.platform !== "win32") return false;
   const result = await windowsScript(script, signal, 36_000, {
+    DOT_BRIDGE_REFERENCE: threadId ? "BB  /  " + threadId : "BB  /  DOT BRIDGE",
     DOT_BRIDGE_RING: fileURLToPath(
       new URL("../assets/dot-ring.wav", import.meta.url),
     ),

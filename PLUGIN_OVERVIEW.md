@@ -2,10 +2,10 @@ Take a walk, call Dot in ChatGPT and ask what your agents are up to. It works wi
 
 ## What you get
 
-- **An overview.** How many agents are working and which threads wait for you.
+- **An overview.** Outside a call, Dot can list the threads waiting for you.
 - **Reports.** Dot retells the last finished report of a thread. Ask for details and it goes deeper.
 - **Tasks by voice.** Say "tell the producer to…" and Dot sends it at once. A busy agent takes it into its current work, or after it if you ask. BB notifies you about every task.
-- **Incoming calls on Windows.** Use the phone icon at the bottom of the BB sidebar to turn on invitations. When an open thread finishes, answer to talk to Dot or decline to keep working. Only answering can activate your microphone.
+- **Incoming calls on Windows.** Use the phone icon at the bottom of the BB sidebar to turn on invitations. The window names the thread that finished. Answering sends a short notice to an empty Dot chat editor and requests voice. Dot can then retrieve the exact reply. Declining leaves ChatGPT closed.
 - **A way to check.** Every answer has a four-digit code. Compare it with `bb dot-bridge status` to know that Dot did not make it up.
 
 ## What stays under your control

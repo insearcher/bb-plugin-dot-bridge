@@ -9,7 +9,6 @@ import {
   granted,
   listed,
   maxThreads,
-  titleOf,
   unlisted,
   validThreads,
 } from "./lib/desk.ts";
@@ -94,7 +93,7 @@ export function registerBridge(
       type: "boolean",
       label: "Incoming Dot calls on new replies (Windows)",
       description:
-        "Show an incoming call on this PC when an open thread finishes. Only answering starts a voice call and can turn on the microphone. Requires a connected tunnel.",
+        "Show the finished thread on this PC. Answering sends Dot a short notice with the thread title and reference when its composer is empty, then starts voice. The microphone can turn on. A connected tunnel is required.",
       default: false,
     },
     sending: {
@@ -122,7 +121,7 @@ export function registerBridge(
       (await desktop.tunnelState(bb.storage.experimental_directory())) ===
       "connected to OpenAI",
     desktop.incomingCall,
-    (signal) => desktop.desktopCall(true, signal),
+    (signal, reply, title) => desktop.desktopCall(true, signal, reply, title),
   );
 
   // The only trace that does not depend on what Dot tells the owner. It carries
@@ -155,7 +154,13 @@ export function registerBridge(
   }
   const handler = mcp(
     desk(bb.sdk.threads, allowed, voice.recent),
-    tasks(bb, allowed, async () => (await settings.get()).sending, notify),
+    tasks(
+      bb,
+      allowed,
+      async () => (await settings.get()).sending,
+      notify,
+      voice.recent,
+    ),
     record,
     // An error text may quote a thread, so only its name is logged.
     (error) =>
@@ -294,12 +299,10 @@ export function registerBridge(
           },
         }),
         status: cliCommand({
-          summary: "Tunnel state, open threads and recent calls with codes",
-          async run(_input, ctx) {
-            const rows = await allowed.list(
-              ctx.signal ?? new AbortController().signal,
-            );
+          summary: "Tunnel state, thread access and recent calls with codes",
+          async run() {
             const recent = await calls();
+            const reply = voice.recent();
             const { access, sending, tunnel, callOnReply } =
               await settings.get();
             return {
@@ -309,16 +312,8 @@ export function registerBridge(
                   (tunnel
                     ? await tunnelState(bb.storage.experimental_directory())
                     : "off"),
-                access === unlisted || access === allVisible
-                  ? "Open to Dot: " +
-                    (access === allVisible
-                      ? "all visible"
-                      : "personal top-level") +
-                    " threads except the list, " +
-                    rows.length +
-                    " now"
-                  : "Open to Dot: " +
-                    (rows.map(titleOf).join("; ") || "no threads"),
+                "Thread access: " + access,
+                ...(reply ? ["Call thread: " + reply.threadId] : []),
                 "Tasks from calls: " + (sending ? "on" : "off"),
                 "Incoming Dot calls: " + (callOnReply ? "on" : "off"),
                 ...(callOnReply ? ["Last invitation: " + voice.status()] : []),

@@ -3,7 +3,7 @@
 Call ChatGPT Dot from your phone, ask what your [BB](https://getbb.app) agents are doing, and hand them work by voice.
 
 > **You:** What are my agents up to?
-> **Dot:** Two are working. The thread "Landing page" is waiting for your answer.
+> **Dot:** The thread "Landing page" is waiting for your answer.
 > **You:** What did the producer finish?
 > **Dot:** The video is cut, 12 minutes long. Subtitles are still missing.
 > **You:** Tell the producer to make them.
@@ -58,14 +58,14 @@ After you turn task sending on or off, or update the plugin, press **Refresh too
 1. Connect the tunnel and select the BB threads Dot may read. In ChatGPT, refresh the server's tools and check that Dot can use `bb_report`.
 2. Run `bb dot-bridge check-call`. This opens Dot and looks for the **Start call** button without pressing it. A result of `ready` means the button is available. If Windows or ChatGPT asks for microphone permission, handle that yourself during a manual call.
 3. Click the phone icon at the bottom of the BB sidebar and turn on **Dot calls**. The switch is off by default and controls the same setting as **Incoming Dot calls on new replies (Windows)** in the plugin settings.
-4. When a thread finishes, a call window appears above other apps on the Windows PC running BB. It shows the thread title and plays a double ring every three seconds. Choose **Ответить** to open Dot and start the microphone, or **Отклонить** to dismiss it. Closing the window, pressing Escape while it has focus, or waiting 30 seconds also dismisses it without opening ChatGPT. The sound stops when the window closes.
-5. Ask “Что там ответили?” or “What did they reply?” Dot can use `bb_report` without a thread name to read the reply that triggered the call. Naming a thread explicitly asks for its latest report.
+4. When a thread finishes, a call window shows its title and ID and plays a double ring every three seconds. Hover over the title to read a long name. Choose **Ответить** to open Dot or **Отклонить** to dismiss it. Closing the window, pressing Escape while it has focus, or waiting 30 seconds also dismisses it without opening ChatGPT. The sound stops when the window closes.
+5. After you answer, the bridge tries to send a short message in Dot with the thread title, ID and completion reference. It asks Dot to read the result through `bb_report` and speak about that thread. It then requests a voice call, which can activate the microphone. If the editor already has a draft or the send controls are unavailable, the bridge skips the message. You can still ask “Что там ответили?”.
 
-<img src="screenshots/incoming-call.png" width="360" alt="Dot incoming call window with decline and answer buttons">
+<img src="screenshots/incoming-call.png" width="404" alt="Dot incoming call showing a BB thread title, ID and decline and answer buttons">
 
 Turning the switch off closes a pending invitation and prevents future ones. If a conversation is already in progress, hang up in ChatGPT.
 
-Each completed reply gets its own invitation. When several threads finish together, the windows appear one at a time. Once you answer, the bridge remembers the reply for up to ten minutes, until another accepted call, a change to access or connection settings, or a plugin restart. The bridge checks access again when Dot requests a report. It never pastes a reply into a chat or a URL.
+Each completed reply gets its own invitation. When several threads finish together, the windows appear one at a time. For up to ten minutes after pickup, the bridge limits all MCP reads to the exact reply behind the invitation. A follow-up task can only go to that thread. This also applies to other clients of the same bridge. Another accepted call, changing access or connection settings, disabling invitations or restarting the plugin resets this context. The bridge checks access again on every read. The full answer stays out of the automatic chat message and the launch URL.
 
 Run `bb dot-bridge check-invite` to preview the window and ringtone. Neither button opens ChatGPT during this check. Run `bb dot-bridge status` for the last invitation outcome.
 

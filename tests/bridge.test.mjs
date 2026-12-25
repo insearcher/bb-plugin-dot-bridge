@@ -25,6 +25,7 @@ import { clientPath, ensureClient, unzip } from "../lib/client.ts";
 import { preface } from "../lib/tasks.ts";
 import { lastReport } from "../lib/last-report.ts";
 import { tunnelState } from "../lib/tunnel.ts";
+import { callMessage } from "../lib/desktop-call.ts";
 
 const windows = process.platform === "win32";
 
@@ -116,7 +117,6 @@ function setup(
       threads: {
         // Returns more than asked for. The plugin must filter by itself.
         list: async () => [producer, other, secret],
-        listRunning: async () => [{ id: "a" }, { id: "b" }, { id: "c" }],
         events: { list: reader(events) },
         ...sdk,
       },
@@ -159,6 +159,9 @@ function voiceHost(t, options = {}) {
   ];
   const launches = [];
   const invitations = [];
+  const notices = [];
+  const reads = [];
+  const sent = [];
   const rows = [producer, other, secret];
   const { bb, harness } = createFakePluginHost({
     pluginId: "dot-bridge",
@@ -169,7 +172,18 @@ function voiceHost(t, options = {}) {
       ...options.settings,
     },
     sdk: {
-      threads: { list: async () => rows, events: { list: reader(events) } },
+      threads: {
+        list: async (request) => {
+          reads.push(request.threadIds);
+          return rows;
+        },
+        events: { list: reader(events) },
+        send: async (request) => {
+          sent.push(request.threadId);
+          return { delivery: "sent" };
+        },
+      },
+      plugins: { callRpc: async () => ({ channels: ["desktop"] }) },
     },
   });
   t.after(() => harness.lifecycle.dispose());
@@ -179,8 +193,9 @@ function voiceHost(t, options = {}) {
       invitations.push(title);
       return options.invite ? options.invite(signal) : true;
     },
-    desktopCall: async (dial, signal) => {
+    desktopCall: async (dial, signal, reply, title) => {
       launches.push(dial);
+      if (dial && reply) notices.push(callMessage(reply, title));
       if (options.launch) return options.launch(signal);
       return dial ? "requested" : "ready";
     },
@@ -196,7 +211,19 @@ function voiceHost(t, options = {}) {
     await emit(...args);
     await voice.settled();
   }
-  return { harness, events, rows, launches, invitations, idle, emit, voice };
+  return {
+    harness,
+    events,
+    rows,
+    launches,
+    invitations,
+    idle,
+    emit,
+    voice,
+    notices,
+    reads,
+    sent,
+  };
 }
 
 test("all visible threads can ring on completion, including project folders and children", async (t) => {
@@ -352,7 +379,83 @@ test("declining or closing the popup never opens Dot or selects a report", async
   await h.idle();
   assert.deepEqual(h.invitations, [producer.title]);
   assert.deepEqual(h.launches, []);
+  assert.deepEqual(h.notices, []);
   assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
+test("the call notice identifies the completed thread and every read stays on its exact answer", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true, sending: true } });
+  await h.idle();
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /Producer.*thr_one#3.*bb_report/);
+  assert.doesNotMatch(h.notices[0], /First reply|Editor|Finance|PRIVATE/);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "Later reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  for (const [tool, params] of [
+    ["bb_overview", {}],
+    ["bb_report", {}],
+    ["bb_thread", {}],
+    ["bb_report", { thread: "thr_one" }],
+    ["bb_thread", { thread: "thr_two" }],
+  ]) {
+    const result = await call(h.harness, tool, params);
+    assert.equal(result.error, false);
+    assert.match(result.text, /Producer.*thr_one.*First reply/s);
+    assert.doesNotMatch(
+      result.text,
+      /Later reply|Editor|Finance|PRIVATE|Agents working|Threads open to Dot|Listing/,
+    );
+  }
+  const refused = await call(h.harness, "bb_task_send", {
+    thread: other.id,
+    text: "Other task",
+  });
+  assert.equal(refused.error, true);
+  assert.deepEqual(h.sent, []);
+  assert.equal(
+    (await call(h.harness, "bb_task_send", { text: "Continue" })).error,
+    false,
+  );
+  assert.deepEqual(h.sent, [producer.id]);
+  assert.ok(
+    h.reads.every((ids) => ids?.length === 1 && ids[0] === producer.id),
+  );
+  const status = await h.harness.behavior.runCli(["status"]);
+  assert.match(status.stdout, /Call thread: thr_one/);
+  assert.doesNotMatch(
+    status.stdout,
+    /Editor|First reply|threads except the list,|Open to Dot/,
+  );
+});
+
+test("an untitled thread uses the BB label only in its local window", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => "requested-without-message",
+  });
+  h.rows[0] = { ...producer, title: null };
+  await h.idle();
+  assert.deepEqual(h.invitations, ["PRIVATE fallback"]);
+  assert.doesNotMatch(h.notices[0], /PRIVATE|First reply/);
+  const report = await call(h.harness, "bb_overview");
+  assert.match(report.text, /thr_one.*First reply/s);
+  assert.doesNotMatch(report.text, /PRIVATE|Editor/);
+});
+
+test("another invitation cannot retarget an ongoing voice call", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => (h.launches.length === 1 ? "requested" : "active"),
+  });
+  await h.idle();
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: other.id })));
+  await h.idle(other);
+  const report = await call(h.harness, "bb_report");
+  assert.match(report.text, /Producer.*First reply/s);
+  assert.doesNotMatch(report.text, /Editor/);
 });
 
 test("answering rechecks thread access, exact reply and tunnel state", async (t) => {
@@ -394,7 +497,7 @@ test("a call pins the specific reply across other turns and checks current threa
   assert.doesNotMatch(pinned.text, /Later reply/);
   assert.match(
     (await call(h.harness, "bb_report", { thread: "thr_one" })).text,
-    /Later reply/,
+    /First reply/,
   );
   h.rows.shift();
   const closed = await call(h.harness, "bb_report");
@@ -515,10 +618,10 @@ test("every route requires the plugin token, streams are refused", async (t) => 
   assert.equal((await h.behavior.fetchHttp("GET", "/mcp")).status, 405);
 });
 
-test("the overview counts agents and names only opened threads", async (t) => {
+test("the overview outside incoming calls lists allowed threads without totals", async (t) => {
   const { text, error } = await call(setup(t), "bb_overview");
   assert.equal(error, false);
-  assert.match(text, /right now: 3\./);
+  assert.doesNotMatch(text, /Agents working|Threads open to Dot|Listing/);
   assert.match(text, /Producer — idle/);
   assert.doesNotMatch(text, /Editor|Finance|PRIVATE/);
   assert.match(text, /Check code: \d{4}$/);
@@ -621,7 +724,7 @@ test("all threads means the owner's own conversations, minus the list", async (t
     list: paged([...foreign, ...many, other, producer, secret]),
   });
   const { text } = await call(h, "bb_overview");
-  assert.match(text, /Threads open to Dot: 232\. Listing 15/);
+  assert.doesNotMatch(text, /Threads open to Dot|Listing 15/);
   const lines = text.split("\n").filter((l) => l.startsWith("- "));
   assert.equal(lines.length, 15);
   assert.match(lines[0], /Editor — waiting for the owner/);
