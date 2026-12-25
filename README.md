@@ -13,7 +13,7 @@ The exchange above is an example. It works with the phone locked.
 
 ## What you need
 
-- BB 0.52 or later on macOS or Linux, x64 or arm64. So far it has been tested on Linux x64 only.
+- BB 0.52 or later on Windows, macOS or Linux, x64 or arm64. Windows x64 has been tested with the SDK's fake host and a local tunnel endpoint. A live call through BB is still unverified.
 - A ChatGPT account with Dot and custom MCP servers.
 - An OpenAI Platform organization where you can create a [tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and an API key.
 
@@ -21,10 +21,10 @@ OpenAI does not document how Dot uses custom tools during calls. It works today 
 
 ## Set up
 
-1. Install the plugin:
+1. From this checkout, install the plugin in place. Keep this directory available to BB.
 
    ```sh
-   bb plugin install git:https://github.com/insearcher/bb-plugin-dot-bridge.git@^0.1.0
+   bb plugin install .
    ```
 
 2. Create a tunnel at [platform.openai.com/settings/organization/tunnels](https://platform.openai.com/settings/organization/tunnels) and copy its ID.
@@ -37,7 +37,7 @@ OpenAI does not document how Dot uses custom tools during calls. It works today 
 
 `bb dot-bridge status` should say `Tunnel: connected to OpenAI`.
 
-On the first start the plugin downloads OpenAI's open source [tunnel client](https://github.com/openai/tunnel-client) from its GitHub release and checks it against a checksum stored in this repository. The client connects outwards, so no port is opened.
+On the first configured start the plugin downloads OpenAI's open source [tunnel client](https://github.com/openai/tunnel-client) from its GitHub release and checks it against a checksum stored in this repository. The client connects outwards. On Windows, its health endpoint listens on a random port on `127.0.0.1`, accessible only from this computer.
 
 ## What Dot can see and do
 

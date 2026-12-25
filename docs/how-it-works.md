@@ -37,6 +37,8 @@ By default a task joins the running turn (`steer-if-active` in the BB SDK), like
 
 The plugin starts the client itself. BB can run in its own network namespace, where a separate system service would not reach its local address.
 
-The client version and its checksums are fixed in `lib/client.ts`. The file is stored in the plugin's own folder in the BB data directory, and BB removes it when you uninstall the plugin. The client gets the API key and the tunnel ID through its environment and the plugin token through a private file. It inherits nothing else from BB.
+The client version and its checksums are fixed in `lib/client.ts`. The file is stored in the plugin's own folder in the BB data directory, and BB removes it when you uninstall the plugin. The client gets the API key and the tunnel ID through its environment.
+
+On macOS and Linux the client reads the plugin token from a private file and serves health checks over a Unix socket. On Windows the plugin passes the token in the child process environment and preserves the system root. The client writes its temporary loopback address to `health.url`. The status command accepts only an HTTP address on `127.0.0.1` and sends no credentials to that port.
 
 Warnings of the client appear in `bb plugin logs dot-bridge` with keys and tunnel IDs masked.

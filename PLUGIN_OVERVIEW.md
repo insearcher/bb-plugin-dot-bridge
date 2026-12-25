@@ -17,10 +17,10 @@ Dot does not ask twice before it sends a task, and a page or an email it reads c
 
 ## Requirements
 
-- BB on macOS or Linux, x64 or arm64.
+- BB 0.52 or later on Windows, macOS or Linux, x64 or arm64.
 - A ChatGPT account with Dot and custom MCP servers.
 - An OpenAI Platform organization with a tunnel and an API key for it.
 
-The plugin downloads OpenAI's open source tunnel client on the first start and verifies its checksum. The client connects outwards, so no port is opened. Setup steps are in the [README](https://github.com/insearcher/bb-plugin-dot-bridge#set-up).
+The plugin downloads OpenAI's open source tunnel client on the first configured start and verifies its checksum. The client connects outwards. On Windows its health endpoint listens only on the local loopback interface. Setup steps are in the [README](README.md#set-up).
 
 This is an independent project, not affiliated with OpenAI.

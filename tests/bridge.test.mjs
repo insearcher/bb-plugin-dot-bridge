@@ -4,15 +4,19 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createHash } from "node:crypto";
 import {
   access,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { deflateRawSync } from "node:zlib";
 import plugin from "../server.ts";
@@ -20,6 +24,9 @@ import { ago, validThreads, maxReport } from "../lib/desk.ts";
 import { clientPath, ensureClient, unzip } from "../lib/client.ts";
 import { preface } from "../lib/tasks.ts";
 import { lastReport } from "../lib/last-report.ts";
+import { tunnelState } from "../lib/tunnel.ts";
+
+const windows = process.platform === "win32";
 
 const now = Date.now();
 const row = (id, title, other = {}) => ({
@@ -501,16 +508,22 @@ async function tunnelHost(t, script, settings = {}) {
   plugin(h.bb);
   const folder = h.bb.storage.experimental_directory();
   await mkdir(dirname(clientPath(folder)), { recursive: true });
-  await writeFile(clientPath(folder), "#!/bin/sh\n" + script, { mode: 0o700 });
+  if (windows) await copyFile(process.execPath, clientPath(folder));
+  else await symlink(process.execPath, clientPath(folder));
+  await writeFile(join(folder, "run"), script);
   const file = (name) => readFile(join(folder, name), "utf8");
   return { ...h, folder, file };
 }
-const waiting =
-  'printf "%s\\n" "$@" > args\nenv > env\n' +
-  'echo \'{"level":"INFO","msg":"quiet"}\'\n' +
-  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
-  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
-  "echo $$ > pid\nexec sleep 60\n";
+const waiting = `
+  const { writeFileSync } = require("node:fs");
+  writeFileSync("args", process.argv.slice(2).join("\\n"));
+  writeFileSync("env", Object.entries(process.env).map(pair => pair.join("=")).join("\\n"));
+  console.log('{"level":"INFO","msg":"quiet"}');
+  for (let i = 0; i < 2; i++)
+    console.log('{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}');
+  writeFileSync("pid", String(process.pid));
+  setTimeout(() => {}, 60000);
+`;
 
 test("the client gets its secrets outside the command line and stops with the plugin", async (t) => {
   process.env.DOT_BRIDGE_LEAK = "1";
@@ -524,9 +537,22 @@ test("the client gets its secrets outside the command line and stops with the pl
     /--mcp\.server-url=http:\/\/127\.0\.0\.1:\d+\/api\/v1\/plugins\/dot-bridge\/http\/mcp/,
   );
   assert.doesNotMatch(args, /sk-private|tunnel_private|PLUGIN-TOKEN/);
-  assert.equal(await file("plugin-token"), "PLUGIN-TOKEN");
-  assert.equal((await stat(join(folder, "plugin-token"))).mode & 0o777, 0o600);
   const env = await file("env");
+  if (windows) {
+    assert.match(args, /--health\.listen-addr=127\.0\.0\.1:0/);
+    assert.ok(args.includes("--health.url-file=" + join(folder, "health.url")));
+    assert.equal(args.match(/env:BB_PLUGIN_TOKEN/g).length, 2);
+    assert.match(env, /BB_PLUGIN_TOKEN=PLUGIN-TOKEN/);
+    await assert.rejects(file("plugin-token"), { code: "ENOENT" });
+    await writeFile(join(folder, "health.url"), "http://127.0.0.1:12345");
+  } else {
+    assert.equal(await file("plugin-token"), "PLUGIN-TOKEN");
+    assert.equal(
+      (await stat(join(folder, "plugin-token"))).mode & 0o777,
+      0o600,
+    );
+    assert.match(args, /--health\.unix-socket=/);
+  }
   assert.match(env, /CONTROL_PLANE_API_KEY=sk-private/);
   assert.match(env, /CONTROL_PLANE_TUNNEL_ID=tunnel_private/);
   assert.doesNotMatch(env, /DOT_BRIDGE_LEAK/);
@@ -540,6 +566,30 @@ test("the client gets its secrets outside the command line and stops with the pl
   service.controller.abort();
   await service.done;
   assert.ok(!alive(pid));
+  if (windows) await assert.rejects(file("health.url"), { code: "ENOENT" });
+});
+
+test("status uses only the local client health endpoint", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "dot-bridge-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  let ready = "ready";
+  const server = createServer((req, res) => {
+    res.end(req.url === "/readyz" ? ready : JSON.stringify({ status: "ok" }));
+  });
+  if (windows) server.listen(0, "127.0.0.1");
+  else server.listen(join(folder, "health.sock"));
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  if (windows) {
+    const file = join(folder, "health.url");
+    const port = server.address().port;
+    await writeFile(file, "http://example.org@127.0.0.1:" + port);
+    assert.equal(await tunnelState(folder), "not running");
+    await writeFile(file, "http://127.0.0.1:" + port + "\n");
+  }
+  assert.equal(await tunnelState(folder), "connected to OpenAI");
+  ready = "probe failed";
+  assert.equal(await tunnelState(folder), "cannot reach this plugin");
 });
 
 test("the switch stops and starts the client, a new key restarts it", async (t) => {
@@ -566,7 +616,7 @@ test("the switch stops and starts the client, a new key restarts it", async (t) 
 });
 
 test("a crash fails the service, missing settings ask for configuration", async (t) => {
-  const crashed = await tunnelHost(t, "exit 3\n");
+  const crashed = await tunnelHost(t, "process.exit(3)");
   await assert.rejects(
     crashed.harness.behavior.runService("tunnel").done,
     /exited: 3/,
@@ -618,7 +668,7 @@ test("the client is downloaded once, checked and made executable", async (t) => 
   t.after(() => rm(folder, { recursive: true, force: true }));
   const zip = archive([
     ["LICENSE", "text", 0],
-    ["tunnel-client-runtime", "#!/bin/sh\n".repeat(50), 8],
+    [basename(clientPath(folder)), "#!/bin/sh\n".repeat(50), 8],
   ]);
   let reply = () => new Response(zip);
   const fetched = t.mock.method(globalThis, "fetch", async () => reply());
@@ -642,7 +692,7 @@ test("the client is downloaded once, checked and made executable", async (t) => 
   const path = await ensureClient(folder, { url, sha256 }, signal);
   assert.equal(path, clientPath(folder));
   assert.equal(await readFile(path, "utf8"), "#!/bin/sh\n".repeat(50));
-  assert.equal((await stat(path)).mode & 0o777, 0o700);
+  if (!windows) assert.equal((await stat(path)).mode & 0o777, 0o700);
   await assert.rejects(access(join(folder, "client-0.0.1")));
   const before = fetched.mock.callCount();
   await ensureClient(folder, { url, sha256 }, signal);

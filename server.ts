@@ -153,7 +153,7 @@ export default function plugin(bb: BbPluginApi) {
     const build = supported();
     if (!build)
       throw unconfigured(
-        "Dot Bridge runs on macOS and Linux with x64 or arm64.",
+        "Dot Bridge runs on Windows, macOS and Linux with x64 or arm64.",
       );
     if (!apiKey || !tunnelId)
       throw unconfigured("Add the OpenAI API key and the tunnel ID.");
