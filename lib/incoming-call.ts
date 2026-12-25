@@ -81,9 +81,8 @@ $xaml = @'
 '@
 $window = [Windows.Markup.XamlReader]::Parse($xaml)
 $window.FindName('Thread').Text = $env:DOT_BRIDGE_THREAD
-$work = [Windows.SystemParameters]::WorkArea
-$window.Left = $work.Right - $window.Width - 6
-$window.Top = $work.Bottom - $window.Height - 6
+$window.Left = ([Windows.SystemParameters]::PrimaryScreenWidth - $window.Width) / 2
+$window.Top = ([Windows.SystemParameters]::PrimaryScreenHeight - $window.Height) / 2
 $window.Tag = 'declined'
 $window.FindName('Close').Add_Click({ $window.Close() })
 $window.FindName('Decline').Add_Click({ $window.Close() })
