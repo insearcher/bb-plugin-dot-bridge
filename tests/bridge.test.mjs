@@ -1,0 +1,656 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createHash } from "node:crypto";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { deflateRawSync } from "node:zlib";
+import plugin from "../server.ts";
+import { ago, validThreads, maxReport } from "../lib/desk.ts";
+import { clientPath, ensureClient, unzip } from "../lib/client.ts";
+import { preface } from "../lib/tasks.ts";
+import { lastReport } from "../lib/last-report.ts";
+
+const now = Date.now();
+const row = (id, title, other = {}) => ({
+  id,
+  title,
+  titleFallback: "PRIVATE fallback",
+  archivedAt: null,
+  deletedAt: null,
+  hasPendingInteraction: false,
+  queuedWork: "none",
+  visibility: "visible",
+  parentThreadId: null,
+  lifecycleOwnerThreadId: null,
+  originPluginId: null,
+  runtime: { displayStatus: "idle", failure: null },
+  statusChangedAt: now - 2 * 3_600_000,
+  updatedAt: now,
+  ...other,
+});
+const producer = row("thr_one", "Studio · Producer");
+const other = row("thr_two", "Studio · Editor", {
+  hasPendingInteraction: true,
+});
+const secret = row("thr_secret", "Finance");
+
+const turn = (n) => ({ kind: "turn", turnId: "t" + n });
+const message = (seq, n, text, parentToolCallId = null) => ({
+  threadId: "thr_one",
+  seq,
+  scope: turn(n),
+  type: "item/completed",
+  createdAt: now,
+  data: { item: { type: "agentMessage", text, parentToolCallId } },
+});
+const started = (seq, n) => ({
+  threadId: "thr_one",
+  seq,
+  scope: turn(n),
+  type: "turn/started",
+  createdAt: now,
+  data: {},
+});
+const ended = (seq, n, status = "completed", at = now - 3_600_000) => ({
+  threadId: "thr_one",
+  seq,
+  scope: turn(n),
+  type: "turn/completed",
+  createdAt: at,
+  data: { status },
+});
+// Same paging rules as BB. Newest first, below `beforeSeq`.
+const reader = (events) => async (q) =>
+  events
+    .filter(
+      (e) =>
+        e.threadId === q.threadId &&
+        q.types.includes(e.type) &&
+        (!q.beforeSeq || e.seq < q.beforeSeq),
+    )
+    .sort((a, b) => b.seq - a.seq)
+    .slice(0, q.limit);
+
+const history = [
+  started(1, 1),
+  message(2, 1, "Done. The video is cut."),
+  ended(3, 1),
+  started(4, 2),
+  ended(5, 2),
+];
+
+function setup(
+  t,
+  {
+    access = "listed",
+    threads = "thr_one",
+    sending = false,
+    events = history,
+    push,
+    ...sdk
+  } = {},
+) {
+  const h = createFakePluginHost({
+    pluginId: "dot-bridge",
+    settings: { access, threads, sending },
+    sdk: {
+      plugins: { callRpc: push ?? (async () => ({ channels: ["mobile"] })) },
+      threads: {
+        // Returns more than asked for. The plugin must filter by itself.
+        list: async () => [producer, other, secret],
+        listRunning: async () => [{ id: "a" }, { id: "b" }, { id: "c" }],
+        events: { list: reader(events) },
+        ...sdk,
+      },
+    },
+  });
+  t.after(() => h.harness.lifecycle.dispose());
+  plugin(h.bb);
+  return h.harness;
+}
+let id = 0;
+async function rpc(h, method, params, headers = {}) {
+  const res = await h.behavior.fetchHttp("POST", "/mcp", {
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
+  });
+  const body = await res.text();
+  const json = body.startsWith("{")
+    ? body
+    : body
+        .split("\n")
+        .filter((l) => l.startsWith("data:"))
+        .at(-1)
+        ?.slice(5);
+  return { status: res.status, ...(json ? JSON.parse(json) : {}) };
+}
+async function call(h, name, args = {}) {
+  const { result } = await rpc(h, "tools/call", { name, arguments: args });
+  return { error: !!result.isError, text: result.content[0].text };
+}
+
+test("a 2025 client connects and sees only the read-only tools", async (t) => {
+  const h = setup(t);
+  const { result } = await rpc(h, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1" },
+  });
+  assert.equal(result.serverInfo.name, "bb-dot-bridge");
+  const list = await rpc(h, "tools/list", {});
+  assert.deepEqual(
+    list.result.tools.map((x) => x.name),
+    ["bb_overview", "bb_thread", "bb_report"],
+  );
+  for (const x of list.result.tools) {
+    assert.equal(x.annotations.readOnlyHint, true);
+    assert.equal(x.annotations.destructiveHint, false);
+  }
+});
+
+test("every route requires the plugin token, streams are refused", async (t) => {
+  const h = setup(t);
+  const routes = h.inspection.registrations.httpRoutes;
+  assert.equal(routes.length, 3);
+  for (const r of routes) assert.equal(r.auth ?? r.opts?.auth, "token");
+  assert.equal((await h.behavior.fetchHttp("GET", "/mcp")).status, 405);
+});
+
+test("the overview counts agents and names only opened threads", async (t) => {
+  const { text, error } = await call(setup(t), "bb_overview");
+  assert.equal(error, false);
+  assert.match(text, /right now: 3\./);
+  assert.match(text, /Producer — idle/);
+  assert.doesNotMatch(text, /Editor|Finance|PRIVATE/);
+  assert.match(text, /Check code: \d{4}$/);
+});
+
+test("the report skips a silent turn and keeps the time of the real one", async (t) => {
+  const { text } = await call(setup(t), "bb_report");
+  assert.match(text, /Done\. The video is cut\./);
+  assert.match(text, /finished 1 hour ago\. The agent worked again/);
+  const fresh = await call(
+    setup(t, { events: history.slice(0, 3) }),
+    "bb_report",
+  );
+  assert.doesNotMatch(fresh.text, /worked again/);
+});
+
+test("commentary, nested agents and unfinished turns are not reports", async () => {
+  const read = reader([
+    started(1, 1),
+    message(2, 1, "Reading files"),
+    message(3, 1, "Summary"),
+    message(4, 1, "nested agent", "tool"),
+    ended(5, 1),
+    started(6, 2),
+    message(7, 2, "Interrupted turn"),
+    ended(8, 2, "interrupted"),
+    started(9, 3),
+    message(10, 3, "Still working"),
+  ]);
+  const signal = new AbortController().signal;
+  const report = await lastReport(read, "thr_one", signal);
+  assert.equal(report.text, "Summary");
+  assert.equal(report.later, true);
+  assert.equal(await lastReport(read, "thr_none", signal), undefined);
+});
+
+test("a long report is cut and says so", async (t) => {
+  const h = setup(t, {
+    events: [started(1, 1), message(2, 1, "z".repeat(9000)), ended(3, 1)],
+  });
+  const { text } = await call(h, "bb_report");
+  assert.match(text, /Only the beginning follows/);
+  assert.equal(text.match(/z+…/)[0].length, maxReport + 1);
+});
+
+test("a closed thread cannot be reached by name or id", async (t) => {
+  const h = setup(t);
+  for (const thread of ["Finance", "thr_secret", "Editor"])
+    for (const tool of ["bb_thread", "bb_report"]) {
+      const { error, text } = await call(h, tool, { thread });
+      assert.equal(error, true);
+      assert.match(text, /No such thread is open/);
+      assert.doesNotMatch(text, /Finance|Editor/);
+    }
+});
+
+test("part of a title finds a thread, an ambiguous one asks", async (t) => {
+  const h = setup(t, { threads: "thr_one\nthr_two" });
+  const one = await call(h, "bb_thread", { thread: "editor" });
+  assert.match(one.text, /Editor — waiting for the owner.*2 hours ago/);
+  const many = await call(h, "bb_thread", { thread: "studio" });
+  assert.equal(many.error, true);
+  assert.match(many.text, /Several.*Producer .*Editor /s);
+});
+
+test("an inflected name finds the thread, an unknown one is a refusal", async (t) => {
+  const h = setup(t, {
+    list: async () => [{ ...producer, title: "Кино · Редактор" }],
+  });
+  for (const thread of ["редактору", "Редактора Кино"])
+    assert.match((await call(h, "bb_report", { thread })).text, /video is cut/);
+  assert.equal((await call(h, "bb_report", { thread: "Doctor" })).error, true);
+  const { stdout } = await h.behavior.runCli(["status"]);
+  assert.equal(stdout.match(/refused/g).length, 1);
+  assert.doesNotMatch(stdout, /failed/);
+});
+
+// Same paging as BB. Hides nothing, so the plugin has to filter by itself.
+const paged =
+  (rows) =>
+  async ({ threadIds, offset = 0, limit }) =>
+    rows
+      .filter((r) => !threadIds || threadIds.includes(r.id))
+      .slice(offset, offset + limit);
+
+test("all threads means the owner's own conversations, minus the list", async (t) => {
+  const many = Array.from({ length: 230 }, (_, n) =>
+    row("thr_n" + n, "Task " + n, { updatedAt: now - (n + 1) * 60_000 }),
+  );
+  const foreign = [
+    row("thr_child", "Foreign 1", { parentThreadId: "thr_one" }),
+    row("thr_group", "Foreign 2", { originPluginId: "kabanchik" }),
+    row("thr_hidden", "Foreign 3", { visibility: "hidden" }),
+    row("thr_owned", "Foreign 4", { lifecycleOwnerThreadId: "thr_one" }),
+    row("thr_old", "Foreign 5", { archivedAt: now }),
+  ];
+  const h = setup(t, {
+    access: "all-except-listed",
+    threads: "thr_secret",
+    list: paged([...foreign, ...many, other, producer, secret]),
+  });
+  const { text } = await call(h, "bb_overview");
+  assert.match(text, /Threads open to Dot: 232\. Listing 15/);
+  const lines = text.split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(lines.length, 15);
+  assert.match(lines[0], /Editor — waiting for the owner/);
+  assert.match(lines[1], /Producer/);
+  for (const thread of ["Foreign", "thr_child", "thr_group", "Finance"]) {
+    const refused = await call(h, "bb_report", { thread });
+    assert.equal(refused.error, true);
+    assert.doesNotMatch(refused.text, /Foreign|Finance/);
+  }
+  // Beyond the first page, by title and by id.
+  for (const thread of ["Task 229", "thr_n229"])
+    assert.match((await call(h, "bb_thread", { thread })).text, /^Task 229 —/);
+  const vague = await call(h, "bb_thread", { thread: "task" });
+  assert.equal(vague.text.match(/\[thr_/g).length, 8);
+});
+
+test("threads with the same title are told apart by id", async (t) => {
+  const h = setup(t, {
+    access: "all-except-listed",
+    threads: "",
+    list: paged([row("thr_a", "Blog"), row("thr_b", "Blog")]),
+  });
+  const { text, error } = await call(h, "bb_thread", { thread: "Blog" });
+  assert.equal(error, true);
+  assert.match(text, /thr_a.*thr_b/s);
+  assert.equal((await call(h, "bb_thread", { thread: "thr_b" })).error, false);
+});
+
+// Records every send. `reply` stands for the answer of BB.
+function office(t, options = {}) {
+  const sent = [];
+  const pushed = [];
+  const h = setup(t, {
+    sending: true,
+    send: async (args) => {
+      sent.push(args);
+      return (options.reply ?? (() => ({ delivery: "sent" })))();
+    },
+    push: async (args) => {
+      pushed.push(args);
+      return { channels: ["mobile"] };
+    },
+    ...options,
+  });
+  const send = (text, thread = "producer") =>
+    call(h, "bb_task_send", { thread, text });
+  return { h, sent, pushed, send };
+}
+
+test("while sending is off its tool does not exist", async (t) => {
+  const h = setup(t, { send: async () => assert.fail("sent") });
+  const { result, error } = await rpc(h, "tools/call", {
+    name: "bb_task_send",
+    arguments: { thread: "Producer", text: "Hello" },
+  });
+  assert.ok(error || result.isError);
+  await h.behavior.setSettings({ sending: true });
+  const { tools } = (await rpc(h, "tools/list", {})).result;
+  assert.deepEqual(
+    tools.slice(3).map((x) => [x.name, x.annotations.readOnlyHint]),
+    [["bb_task_send", false]],
+  );
+});
+
+test("a task goes out in one step, word for word", async (t) => {
+  const { sent, pushed, send } = office(t);
+  const { text, error } = await send(" Make subtitles for the video ");
+  assert.equal(error, false);
+  assert.match(text, /was sent to Studio · Producer\./);
+  assert.equal(sent.length, 1);
+  const [{ threadId, mode, originPluginId, input }] = sent;
+  assert.deepEqual(
+    [threadId, mode, originPluginId],
+    ["thr_one", "queue-if-active", "dot-bridge"],
+  );
+  assert.equal(input[0].text, preface + "Make subtitles for the video");
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].input.threadId, "thr_one");
+  // The notification leaves the machine, so the task text stays out of it.
+  assert.doesNotMatch(JSON.stringify(pushed), /subtitles/);
+});
+
+test("the same words reach a thread once, other words and threads go through", async (t) => {
+  const { sent, send } = office(t, { threads: "thr_one thr_two" });
+  const answers = await Promise.all([send("Go on"), send("Go on")]);
+  assert.equal(answers.filter((a) => a.error).length, 1);
+  assert.match(answers.find((a) => a.error).text, /was not sent again/);
+  await send("Go on, please");
+  await send("Go on", "Editor");
+  assert.equal(sent.length, 3);
+  t.mock.method(Date, "now", () => now + 60 * 60_000);
+  assert.equal((await send("Go on")).error, false);
+  assert.equal(sent.length, 4);
+});
+
+test("an uncertain send is never repeated", async (t) => {
+  const { h, sent, pushed, send } = office(t, {
+    reply: () => {
+      throw Error("socket PRIVATE");
+    },
+  });
+  const lost = await send("Make subtitles");
+  assert.equal(lost.error, true);
+  assert.match(lost.text, /may have arrived\. Do not send it again/);
+  assert.doesNotMatch(lost.text, /PRIVATE/);
+  assert.match((await send("Make subtitles")).text, /was not sent again/);
+  assert.equal(sent.length, 1);
+  assert.equal(pushed.length, 0);
+  assert.doesNotMatch(JSON.stringify(h.inspection.logEntries), /subtitles/);
+});
+
+test("a busy agent gets the task in its queue, a lost notification is reported", async (t) => {
+  const { send } = office(t, {
+    reply: () => ({ delivery: "queued", queuedMessage: { id: "q" } }),
+    push: async () => ({ channels: [] }),
+  });
+  const { text } = await send("Make subtitles");
+  assert.match(text, /is queued/);
+  assert.match(text, /did not reach the owner/);
+});
+
+test("a task cannot reach a closed or an unclear thread", async (t) => {
+  const { sent, send } = office(t);
+  for (const name of ["Editor", "Finance", "thr_secret"]) {
+    const { error, text } = await send("Hello", name);
+    assert.equal(error, true);
+    assert.doesNotMatch(text, /Editor|Finance/);
+  }
+  assert.equal(sent.length, 0);
+  const two = office(t, { threads: "thr_one thr_two" });
+  assert.match((await two.send("Hello", "studio")).text, /Several threads/);
+  assert.equal(two.sent.length, 0);
+});
+
+test("nothing is opened by default and archived threads disappear", async (t) => {
+  const closed = setup(t, { threads: "" });
+  assert.match((await call(closed, "bb_overview")).text, /No threads are open/);
+  const h = setup(t, { list: async () => [{ ...producer, archivedAt: now }] });
+  assert.equal((await call(h, "bb_report")).error, true);
+});
+
+test("a BB failure gives no details", async (t) => {
+  const h = setup(t, {
+    list: async () => {
+      throw Error("token=PRIVATE /home/dev");
+    },
+  });
+  const { error, text } = await call(h, "bb_overview");
+  assert.equal(error, true);
+  assert.match(text, /did not answer/);
+  assert.doesNotMatch(text, /PRIVATE|home/);
+  assert.doesNotMatch(JSON.stringify(h.inspection.logEntries), /PRIVATE/);
+  assert.match(
+    h.inspection.logEntries.at(-1).message,
+    /A request from Dot failed/,
+  );
+});
+
+test("the command shows the same codes, newest first, without report texts", async (t) => {
+  const h = setup(t);
+  const texts = [];
+  for (let n = 0; n < 23; n++)
+    texts.push((await call(h, "bb_report")).text.slice(-4));
+  const { stdout, exitCode } = await h.behavior.runCli(["status"]);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(
+    [...stdout.matchAll(/code (\d{4})/g)].map((m) => m[1]),
+    texts.reverse().slice(0, 20),
+  );
+  assert.doesNotMatch(stdout, /video/);
+});
+
+test("settings accept thread ids only, times are easy to speak", () => {
+  assert.ok(validThreads("") && validThreads("thr_one, thr_two"));
+  assert.ok(!validThreads("Finance") && !validThreads("thr_one *"));
+  assert.ok(
+    !validThreads(Array.from({ length: 201 }, (_, n) => "thr_" + n).join(" ")),
+  );
+  assert.equal(ago(0, 30_000), "just now");
+  assert.equal(ago(0, 5 * 60_000), "5 minutes ago");
+  assert.equal(ago(0, 2 * 86_400_000), "2 days ago");
+});
+
+async function until(check) {
+  for (let n = 0; n < 200; n++) {
+    const value = await check().catch(() => undefined);
+    if (value) return value;
+    await sleep(20);
+  }
+  assert.fail("timeout");
+}
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+// Stands in for the OpenAI client. Records what it was given and waits.
+async function tunnelHost(t, script, settings = {}) {
+  const h = createFakePluginHost({
+    pluginId: "dot-bridge",
+    settings: { apiKey: "sk-private", tunnelId: "tunnel_private", ...settings },
+    sdk: {
+      threads: { list: async () => [] },
+      plugins: { token: async () => ({ ok: true, token: "PLUGIN-TOKEN" }) },
+    },
+  });
+  t.after(() => h.harness.lifecycle.dispose());
+  plugin(h.bb);
+  const folder = h.bb.storage.experimental_directory();
+  await mkdir(dirname(clientPath(folder)), { recursive: true });
+  await writeFile(clientPath(folder), "#!/bin/sh\n" + script, { mode: 0o700 });
+  const file = (name) => readFile(join(folder, name), "utf8");
+  return { ...h, folder, file };
+}
+const waiting =
+  'printf "%s\\n" "$@" > args\nenv > env\n' +
+  'echo \'{"level":"INFO","msg":"quiet"}\'\n' +
+  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
+  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
+  "echo $$ > pid\nexec sleep 60\n";
+
+test("the client gets its secrets outside the command line and stops with the plugin", async (t) => {
+  process.env.DOT_BRIDGE_LEAK = "1";
+  t.after(() => delete process.env.DOT_BRIDGE_LEAK);
+  const { harness, file, folder } = await tunnelHost(t, waiting);
+  const service = harness.behavior.runService("tunnel");
+  const pid = Number(await until(() => file("pid")));
+  const args = await file("args");
+  assert.match(
+    args,
+    /--mcp\.server-url=http:\/\/127\.0\.0\.1:\d+\/api\/v1\/plugins\/dot-bridge\/http\/mcp/,
+  );
+  assert.doesNotMatch(args, /sk-private|tunnel_private|PLUGIN-TOKEN/);
+  assert.equal(await file("plugin-token"), "PLUGIN-TOKEN");
+  assert.equal((await stat(join(folder, "plugin-token"))).mode & 0o777, 0o600);
+  const env = await file("env");
+  assert.match(env, /CONTROL_PLANE_API_KEY=sk-private/);
+  assert.match(env, /CONTROL_PLANE_TUNNEL_ID=tunnel_private/);
+  assert.doesNotMatch(env, /DOT_BRIDGE_LEAK/);
+  const logs = await until(async () => {
+    const text = JSON.stringify(harness.inspection.logEntries);
+    return text.includes("rejected") && text;
+  });
+  assert.doesNotMatch(logs, /sk-private|tunnel_private|quiet/);
+  assert.equal(logs.match(/rejected/g).length, 1);
+  assert.ok(alive(pid));
+  service.controller.abort();
+  await service.done;
+  assert.ok(!alive(pid));
+});
+
+test("the switch stops and starts the client, a new key restarts it", async (t) => {
+  const { harness, file, folder } = await tunnelHost(t, waiting, {
+    tunnel: false,
+  });
+  const service = harness.behavior.runService("tunnel");
+  await sleep(100);
+  await assert.rejects(file("pid"));
+  const status = async () => (await harness.behavior.runCli(["status"])).stdout;
+  assert.match(await status(), /Tunnel: off/);
+  await harness.behavior.setSettings({ tunnel: true });
+  const pid = Number(await until(() => file("pid")));
+  assert.match(await status(), /Tunnel: not running/);
+  await rm(join(folder, "pid"));
+  await harness.behavior.setSettings({ apiKey: "sk-second" });
+  const next = Number(await until(() => file("pid")));
+  assert.ok(!alive(pid) && alive(next));
+  assert.match(await file("env"), /CONTROL_PLANE_API_KEY=sk-second/);
+  await harness.behavior.setSettings({ tunnel: false });
+  await until(async () => !alive(next));
+  service.controller.abort();
+  await service.done;
+});
+
+test("a crash fails the service, missing settings ask for configuration", async (t) => {
+  const crashed = await tunnelHost(t, "exit 3\n");
+  await assert.rejects(
+    crashed.harness.behavior.runService("tunnel").done,
+    /exited: 3/,
+  );
+  for (const settings of [{ apiKey: "" }, { tunnelId: "" }]) {
+    const { harness, file } = await tunnelHost(t, waiting, settings);
+    const run = harness.behavior.runService("tunnel");
+    await run.done.catch((error) =>
+      assert.equal(error.name, "NeedsConfigurationError"),
+    );
+    assert.match(
+      JSON.stringify(harness.inspection.needsConfigurationMessages),
+      /Add the OpenAI API key and the tunnel ID/,
+    );
+    await assert.rejects(file("pid"));
+  }
+});
+
+// A minimal archive with one compressed and one stored file.
+function archive(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, body, method] of files) {
+    const data = method ? deflateRawSync(body) : Buffer.from(body);
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50);
+    head.writeUInt16LE(name.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50);
+    entry.writeUInt16LE(method, 10);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(body.length, 24);
+    entry.writeUInt16LE(name.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    parts.push(head, Buffer.from(name), data);
+    central.push(entry, Buffer.from(name));
+    offset += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, ...central, end]);
+}
+
+test("the client is downloaded once, checked and made executable", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "dot-bridge-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const zip = archive([
+    ["LICENSE", "text", 0],
+    ["tunnel-client-runtime", "#!/bin/sh\n".repeat(50), 8],
+  ]);
+  let reply = () => new Response(zip);
+  const fetched = t.mock.method(globalThis, "fetch", async () => reply());
+  const { signal } = new AbortController();
+  const url = "https://example.com/client.zip";
+  const sha256 = createHash("sha256").update(zip).digest("hex");
+
+  await assert.rejects(
+    ensureClient(folder, { url, sha256: "0".repeat(64) }, signal),
+    /wrong checksum/,
+  );
+  reply = () => new Response("", { status: 404 });
+  await assert.rejects(
+    ensureClient(folder, { url, sha256 }, signal),
+    /HTTP 404/,
+  );
+  await assert.rejects(access(clientPath(folder)));
+
+  reply = () => new Response(zip);
+  await mkdir(join(folder, "client-0.0.1"));
+  const path = await ensureClient(folder, { url, sha256 }, signal);
+  assert.equal(path, clientPath(folder));
+  assert.equal(await readFile(path, "utf8"), "#!/bin/sh\n".repeat(50));
+  assert.equal((await stat(path)).mode & 0o777, 0o700);
+  await assert.rejects(access(join(folder, "client-0.0.1")));
+  const before = fetched.mock.callCount();
+  await ensureClient(folder, { url, sha256 }, signal);
+  assert.equal(fetched.mock.callCount(), before);
+
+  assert.equal(String(await unzip(zip, "LICENSE")), "text");
+  await assert.rejects(unzip(zip, "other"), /has no other/);
+  await assert.rejects(unzip(Buffer.from("no"), "LICENSE"), /damaged/);
+});
+
+test("the version told to ChatGPT is the version of the package", async (t) => {
+  const { version } = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const { result } = await rpc(setup(t), "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1" },
+  });
+  assert.equal(result.serverInfo.version, version);
+});

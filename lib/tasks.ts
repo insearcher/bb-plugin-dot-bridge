@@ -1,0 +1,65 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Notice, titleOf, type Granted } from "./desk.ts";
+
+export const maxTask = 4000;
+const repeat = 10 * 60_000;
+
+// Dot also reads mail and the web, so a task may carry someone else's words.
+export const preface =
+  "Passed on by ChatGPT Dot from a call with the owner. Names may be misheard. Ask the owner before anything irreversible.\n\n";
+
+export function tasks(
+  bb: Pick<BbPluginApi, "pluginId" | "sdk">,
+  allowed: Granted,
+  enabled: () => Promise<boolean>,
+  notify: (threadId: string, title: string) => Promise<boolean>,
+) {
+  const attempts = new Map<string, number>();
+  return {
+    enabled,
+    async send(name: string | undefined, task: string, signal: AbortSignal) {
+      const text = task.trim();
+      if (!text) throw new Notice("The task is empty.");
+      const t = await allowed.find(name, signal);
+      // BB may throw after accepting a message, and a client may retry on its
+      // own. The same words reach the same thread once.
+      const now = Date.now();
+      for (const [key, at] of attempts)
+        if (now - at > repeat) attempts.delete(key);
+      const key = t.id + "\n" + text;
+      if (attempts.has(key))
+        throw new Notice(
+          "This task already went to " +
+            titleOf(t) +
+            " a few minutes ago. It was not sent again.",
+        );
+      attempts.set(key, now);
+      let queued: boolean;
+      try {
+        const sent = await bb.sdk.threads.send({
+          threadId: t.id,
+          mode: "queue-if-active",
+          originPluginId: bb.pluginId,
+          input: [{ type: "text", mentions: [], text: preface + text }],
+        });
+        queued = sent.delivery === "queued";
+      } catch {
+        throw new Notice(
+          "BB did not confirm the task, but it may have arrived. Do not send it again. Tell the owner to check the thread " +
+            titleOf(t) +
+            ".",
+        );
+      }
+      const notified = await notify(t.id, titleOf(t));
+      return (
+        (queued
+          ? "The agent is busy, so the task is queued in "
+          : "The task was sent to ") +
+        titleOf(t) +
+        "." +
+        (notified ? "" : " The notification did not reach the owner.")
+      );
+    },
+  };
+}
+export type Tasks = ReturnType<typeof tasks>;

@@ -1,0 +1,42 @@
+# How it works
+
+```text
+Call with Dot → ChatGPT plugin → OpenAI tunnel → tunnel client → Dot Bridge → BB
+```
+
+Dot Bridge answers MCP requests at `/api/v1/plugins/dot-bridge/http/mcp`. BB requires the plugin token on every request. Only the tunnel client has it.
+
+## Tools
+
+| Tool           | What it does                                                         |
+| -------------- | -------------------------------------------------------------------- |
+| `bb_overview`  | Counts working agents and lists up to 15 threads, waiting ones first |
+| `bb_thread`    | State of one thread                                                  |
+| `bb_report`    | Last finished report of a thread, up to 6,000 characters             |
+| `bb_task_send` | Sends a task to a thread                                             |
+
+The last one exists only while **Let Dot send tasks** is on. It is marked as a tool that changes something, so ChatGPT may ask for its own approval.
+
+## Finding a thread by voice
+
+Dot may pass a title, part of it, or an id from an earlier answer. Words match by their beginning, and word endings may differ, because many languages inflect names. When several threads match, Dot gets the candidates and asks you.
+
+## The last report
+
+The report is the final message of the last completed turn. Messages written during the work and messages of nested agents are skipped. If the agent worked again and ended without a message, Dot gets the earlier report with a warning that it may be out of date.
+
+## Sending once
+
+An early version read every task back and waited for a yes. On a walk that was tiresome, so sending is now one step.
+
+BB can accept a message and still return an error, and a client may retry on its own. The plugin therefore remembers each attempt before it is made and refuses the same text for the same thread for 10 minutes. After an unclear result, Dot is told to have you check the thread. The memory is lost when the plugin restarts.
+
+A busy agent gets the task in its queue.
+
+## The tunnel client
+
+The plugin starts the client itself. BB can run in its own network namespace, where a separate system service would not reach its local address.
+
+The client version and its checksums are fixed in `lib/client.ts`. The file is stored in the plugin's own folder in the BB data directory, and BB removes it when you uninstall the plugin. The client gets the API key and the tunnel ID through its environment and the plugin token through a private file. It inherits nothing else from BB.
+
+Warnings of the client appear in `bb plugin logs dot-bridge` with keys and tunnel IDs masked.

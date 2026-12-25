@@ -1,0 +1,26 @@
+Take a walk, call Dot in ChatGPT and ask what your agents are up to. It works with the phone locked.
+
+## What you get
+
+- **An overview.** How many agents are working and which threads wait for you.
+- **Reports.** Dot retells the last finished report of a thread. Ask for details and it goes deeper.
+- **Tasks by voice.** Say "tell the producer to…" and Dot sends it at once. A busy agent gets it in its queue, and BB notifies you about every task.
+- **A way to check.** Every answer has a four-digit code. Compare it with `bb dot-bridge status` to know that Dot did not make it up.
+
+## What stays under your control
+
+No thread is open at first. Open a list of threads, or all your top-level threads except a list. Sending tasks is a separate switch, off by default.
+
+Titles, states and last reports of open threads go to OpenAI when Dot asks for them, and may stay in its memory.
+
+Dot does not ask twice before it sends a task, and a page or an email it reads could mislead it. Agents are told to ask you before anything irreversible.
+
+## Requirements
+
+- BB on macOS or Linux, x64 or arm64.
+- A ChatGPT account with Dot and custom MCP servers.
+- An OpenAI Platform organization with a tunnel and an API key for it.
+
+The plugin downloads OpenAI's open source tunnel client on the first start and verifies its checksum. The client connects outwards, so no port is opened. Setup steps are in the [README](https://github.com/insearcher/bb-plugin-dot-bridge#set-up).
+
+This is an independent project, not affiliated with OpenAI.
