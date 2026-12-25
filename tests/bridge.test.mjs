@@ -158,6 +158,7 @@ function voiceHost(t, options = {}) {
     ended(3, 1, "completed", Date.now()),
   ];
   const launches = [];
+  const invitations = [];
   const rows = [producer, other, secret];
   const { bb, harness } = createFakePluginHost({
     pluginId: "dot-bridge",
@@ -174,6 +175,10 @@ function voiceHost(t, options = {}) {
   t.after(() => harness.lifecycle.dispose());
   registerBridge(bb, {
     tunnelState: async () => options.state ?? "connected to OpenAI",
+    incomingCall: async (title, signal) => {
+      invitations.push(title);
+      return options.invite ? options.invite(signal) : true;
+    },
     desktopCall: async (dial, signal) => {
       launches.push(dial);
       if (options.launch) return options.launch(signal);
@@ -187,12 +192,13 @@ function voiceHost(t, options = {}) {
     });
     assert.deepEqual(errors, []);
   }
-  return { harness, events, rows, launches, idle };
+  return { harness, events, rows, launches, invitations, idle };
 }
 
 test("voice calls require opt-in and a connected tunnel, the CLI only inspects the button", async (t) => {
   const h = voiceHost(t);
   await h.idle();
+  assert.deepEqual(h.invitations, []);
   assert.deepEqual(h.launches, []);
   const check = await h.harness.behavior.runCli(["check-call"]);
   assert.equal(check.exitCode, 0);
@@ -208,13 +214,73 @@ test("voice calls require opt-in and a connected tunnel, the CLI only inspects t
       settings: { callOnReply: true, ...options.settings },
     });
     await x.idle();
+    assert.deepEqual(x.invitations, []);
     assert.deepEqual(x.launches, []);
+  }
+});
+
+test("the BB footer switch shares the plugin setting and cancels an unanswered call", async (t) => {
+  const waiting = Promise.withResolvers();
+  const h = voiceHost(t, {
+    invite: async (signal) => {
+      waiting.resolve(signal);
+      await once(signal, "abort");
+      return true;
+    },
+  });
+  const ui = h.harness.behavior;
+  assert.equal(await ui.callRpc("getCalls", null), false);
+  assert.equal(await ui.callRpc("setCalls", true), true);
+  assert.match((await ui.runCli(["status"])).stdout, /Incoming Dot calls: on/);
+  const event = h.idle();
+  const signal = await waiting.promise;
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+  assert.equal(await ui.callRpc("setCalls", false), false);
+  await event;
+  assert.equal(signal.aborted, true);
+  await h.idle();
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  await ui.setSettings({ callOnReply: true });
+  assert.equal(await ui.callRpc("getCalls", null), true);
+});
+
+test("declining or closing the popup never opens Dot or selects a report", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => false,
+  });
+  await h.idle();
+  await h.idle();
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
+test("answering rechecks thread access, exact reply and tunnel state", async (t) => {
+  for (const change of ["access", "history", "tunnel"]) {
+    const options = {
+      settings: { callOnReply: true },
+      invite: async () => {
+        if (change === "access") h.rows.shift();
+        if (change === "history") h.events.splice(0);
+        if (change === "tunnel") options.state = "not running";
+        return true;
+      },
+    };
+    const h = voiceHost(t, options);
+    await h.idle();
+    assert.deepEqual(h.invitations, [producer.title]);
+    assert.deepEqual(h.launches, []);
   }
 });
 
 test("a call pins the specific reply across other turns and checks current thread access", async (t) => {
   const h = voiceHost(t, { settings: { callOnReply: true } });
   await Promise.all([h.idle(), h.idle()]);
+  assert.deepEqual(h.invitations, [producer.title]);
   assert.deepEqual(h.launches, [true]);
   h.events.push(
     started(4, 2),

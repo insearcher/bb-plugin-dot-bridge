@@ -1,8 +1,4 @@
-import { execFile } from "node:child_process";
-import { join } from "node:path";
-import { promisify } from "node:util";
-
-const execute = promisify(execFile);
+import { windowsScript } from "./windows-script.ts";
 
 const script = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -120,23 +116,6 @@ return 'unavailable'
 
 export async function desktopCall(dial: boolean, signal: AbortSignal) {
   if (process.platform !== "win32") return "unsupported";
-  const exe = join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
   const source = "$dial = " + (dial ? "$true" : "$false") + "\n" + script;
-  const { stdout } = await execute(
-    exe,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(source, "utf16le").toString("base64"),
-    ],
-    { windowsHide: true, signal, timeout: 15000 },
-  );
-  return stdout.trim();
+  return windowsScript(source, signal, 15_000);
 }

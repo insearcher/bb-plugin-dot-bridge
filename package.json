@@ -26,7 +26,8 @@
     "branding": {
       "icon": "Smartphone"
     },
-    "server": "./server.ts"
+    "server": "./server.ts",
+    "app": "./app.ts"
   },
   "bbMarketplace": {
     "category": "agents-and-providers",
@@ -55,6 +56,7 @@
     "cron-parser": "^5.12.0",
     "hono": "^4.13.28",
     "prettier": "^3.10.2",
+    "react": "^19.3.1",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }

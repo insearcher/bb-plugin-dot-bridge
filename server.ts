@@ -17,6 +17,8 @@ import { tasks } from "./lib/tasks.ts";
 import { runTunnel, tunnelState } from "./lib/tunnel.ts";
 import { desktopCall } from "./lib/desktop-call.ts";
 import { replyCalls } from "./lib/reply-calls.ts";
+import { incomingCall } from "./lib/incoming-call.ts";
+import { callSettings } from "./lib/call-settings.ts";
 
 const kept = 20;
 const route = "/mcp";
@@ -26,13 +28,14 @@ const unconfigured = (message: string) =>
   Object.assign(new Error(message), { name: "NeedsConfigurationError" });
 
 export default function plugin(bb: BbPluginApi) {
-  registerBridge(bb, { desktopCall, tunnelState });
+  registerBridge(bb, { desktopCall, tunnelState, incomingCall });
 }
 
 export function registerBridge(
   bb: BbPluginApi,
   desktop: {
     desktopCall: typeof desktopCall;
+    incomingCall: typeof incomingCall;
     tunnelState: typeof tunnelState;
   },
 ) {
@@ -87,9 +90,9 @@ export function registerBridge(
     },
     callOnReply: {
       type: "boolean",
-      label: "Call Dot on new replies (Windows)",
+      label: "Incoming Dot calls on new replies (Windows)",
       description:
-        "When an open thread finishes, open Dot on this desktop and start a voice call. This can turn on your microphone even while another app is in front. Requires a connected tunnel.",
+        "Show an incoming call on this PC when an open thread finishes. Only answering starts a voice call and can turn on the microphone. Requires a connected tunnel.",
       default: false,
     },
     sending: {
@@ -99,6 +102,11 @@ export function registerBridge(
         "Dot sends a task to any thread open to it as soon as you ask. BB notifies you about every task.",
       default: false,
     },
+  });
+  bb.rpc.register(callSettings, {
+    getCalls: async () => (await settings.get()).callOnReply,
+    setCalls: async (value) =>
+      (await settings.experimental_set({ callOnReply: value })).callOnReply,
   });
   const allowed = granted(bb.sdk.threads, () => settings.get());
   const voice = replyCalls(
@@ -111,6 +119,7 @@ export function registerBridge(
     async () =>
       (await desktop.tunnelState(bb.storage.experimental_directory())) ===
       "connected to OpenAI",
+    desktop.incomingCall,
     (signal) => desktop.desktopCall(true, signal),
   );
 
@@ -168,6 +177,8 @@ export function registerBridge(
 
   let changed = new AbortController();
   settings.onChange((next, previous) => {
+    if (next.callOnReply !== previous.callOnReply)
+      bb.rpc.experimental_invalidate(["calls-enabled"]);
     const reconnect =
       next.tunnel !== previous.tunnel ||
       next.tunnelId !== previous.tunnelId ||
@@ -281,7 +292,7 @@ export function registerBridge(
                   : "Open to Dot: " +
                     (rows.map(titleOf).join("; ") || "no threads"),
                 "Tasks from calls: " + (sending ? "on" : "off"),
-                "Call Dot on reply: " + (callOnReply ? "on" : "off"),
+                "Incoming Dot calls: " + (callOnReply ? "on" : "off"),
                 recent.length ? "Recent calls:" : "No calls yet.",
                 ...recent.map(
                   (c) =>

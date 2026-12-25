@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { Granted } from "./desk.ts";
+import { titleOf, type Granted } from "./desk.ts";
 import { completedReply, type Reply } from "./last-report.ts";
 
 const cooldown = 60_000;
@@ -10,6 +10,7 @@ export function replyCalls(
   allowed: Granted,
   enabled: () => Promise<boolean>,
   connected: () => Promise<boolean>,
+  invite: (title: string, signal: AbortSignal) => Promise<boolean>,
   launch: (signal: AbortSignal) => Promise<string>,
 ) {
   let session = new AbortController();
@@ -30,11 +31,12 @@ export function replyCalls(
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     if (!lastAssistantText?.trim()) return;
     const round = session.signal;
-    const signal = AbortSignal.any([round, AbortSignal.timeout(25_000)]);
+    const signal = AbortSignal.any([round, AbortSignal.timeout(60_000)]);
     try {
       if (!(await enabled()) || round.aborted) return;
       const rows = await allowed.list(signal);
-      if (!rows.some((row) => row.id === thread.id) || round.aborted) return;
+      const source = rows.find((row) => row.id === thread.id);
+      if (!source || round.aborted) return;
       const result = await completedReply(
         bb.sdk.threads.events.list,
         thread.id,
@@ -57,6 +59,19 @@ export function replyCalls(
       }
       if (signal.aborted || Date.now() - lastAttempt < cooldown) return;
       lastAttempt = Date.now();
+      if (!(await invite(titleOf(source), signal)) || signal.aborted) return;
+      if (!(await enabled()) || signal.aborted) return;
+      const open = await allowed.list(signal);
+      if (!open.some((row) => row.id === reply.threadId) || signal.aborted)
+        return;
+      const match = await completedReply(
+        bb.sdk.threads.events.list,
+        reply.threadId,
+        signal,
+        reply,
+      );
+      if (!match || signal.aborted) return;
+      if (!(await connected()) || signal.aborted) return;
       current = reply;
       try {
         const status = await launch(signal);

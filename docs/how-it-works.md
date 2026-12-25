@@ -29,7 +29,9 @@ The report is the final message of the last completed turn. Messages written dur
 
 The optional Windows listener uses `thread.idle` and requires a nonempty answer, an allowed thread, a recent successful turn with a root message, and a connected tunnel. A one-minute cooldown covers concurrent events across threads. Changing access, connection or call settings aborts a pending launch.
 
-The plugin activates the packaged ChatGPT app with `codex://dots`. It checks for a unique enabled **Start call** toggle in the window header and only toggles it from the off state. The diagnostic command stops before that action. A request to start a call does not guarantee that ChatGPT connected it.
+The sidebar phone control and plugin settings share `callOnReply`. The WPF window receives only the thread title as its display text. Its default outcome is decline, including when it closes or times out after 30 seconds. Disabling invitations aborts the window process.
+
+Only after the user answers does the plugin recheck thread access, the exact reply and the tunnel, then activate the packaged ChatGPT app with `codex://dots`. It checks for a unique enabled **Start call** toggle in the window header and only toggles it from the off state. The diagnostic command opens Dot directly and stops before that action. A request to start a call does not guarantee that ChatGPT connected it.
 
 The plugin keeps the thread ID, turn ID, completion sequence and time in memory for up to ten minutes. An unnamed `bb_report` resolves that reference against current permissions and rereads the matching turn. This also applies to other authorized MCP clients using this bridge. Explicit thread requests keep their usual meaning.
 
