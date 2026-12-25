@@ -25,6 +25,14 @@ Dot may pass a title, part of it, or an id from an earlier answer. Words match b
 
 The report is the final message of the last completed turn. Messages written during the work and messages of nested agents are skipped. If the agent worked again and ended without a message, Dot gets the earlier report with a warning that it may be out of date.
 
+## Calls on new replies
+
+The optional Windows listener uses `thread.idle` and requires a nonempty answer, an allowed thread, a recent successful turn with a root message, and a connected tunnel. A one-minute cooldown covers concurrent events across threads. Changing access, connection or call settings aborts a pending launch.
+
+The plugin activates the packaged ChatGPT app with `codex://dots`. It checks for a unique enabled **Start call** toggle in the window header and only toggles it from the off state. The diagnostic command stops before that action. A request to start a call does not guarantee that ChatGPT connected it.
+
+The plugin keeps the thread ID, turn ID, completion sequence and time in memory for up to ten minutes. An unnamed `bb_report` resolves that reference against current permissions and rereads the matching turn. This also applies to other authorized MCP clients using this bridge. Explicit thread requests keep their usual meaning.
+
 ## Sending once
 
 An early version read every task back and waited for a yes. On a walk that was tiresome, so sending is now one step.

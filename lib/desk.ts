@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { lastReport } from "./last-report.ts";
+import { completedReply, lastReport, type Reply } from "./last-report.ts";
 
 type Threads = BbPluginApi["sdk"]["threads"];
 export type Thread = Awaited<ReturnType<Threads["list"]>>[number];
@@ -161,7 +161,11 @@ export function granted(threads: Threads, settings: () => Promise<Access>) {
 }
 export type Granted = ReturnType<typeof granted>;
 
-export function desk(threads: Threads, { list, find }: Granted) {
+export function desk(
+  threads: Threads,
+  { list, find }: Granted,
+  recent?: () => Reply | undefined,
+) {
   return {
     async overview(signal: AbortSignal) {
       const [running, rows] = await Promise.all([
@@ -203,14 +207,28 @@ export function desk(threads: Threads, { list, find }: Granted) {
       );
     },
     async report(name: string | undefined, signal: AbortSignal) {
-      const t = await find(name, signal);
-      const report = await lastReport(threads.events.list, t.id, signal);
+      const reply = name?.trim() ? undefined : recent?.();
+      const t = reply
+        ? (await list(signal)).find((row) => row.id === reply.threadId)
+        : await find(name, signal);
+      if (!t)
+        throw new Notice("The thread for the call is no longer available.");
+      const report = reply
+        ? (await completedReply(threads.events.list, t.id, signal, reply))
+            ?.report
+        : await lastReport(threads.events.list, t.id, signal);
+      if (reply && (!report || recent?.() !== reply))
+        throw new Notice(
+          "The reply for the call is no longer available. Ask which thread to read.",
+        );
       const head = titleOf(t) + " — " + stateOf(t) + ". ";
       if (!report) return head + "There is no finished report yet.";
       const cut = report.text.length > maxReport;
       return (
         head +
-        "The last report was finished " +
+        (reply
+          ? "The reply for this call was finished "
+          : "The last report was finished ") +
         ago(report.completedAt) +
         (report.later
           ? ". The agent worked again after it without a final answer, so it may be out of date"

@@ -15,6 +15,8 @@ import {
 import { mcp, type Call } from "./lib/mcp.ts";
 import { tasks } from "./lib/tasks.ts";
 import { runTunnel, tunnelState } from "./lib/tunnel.ts";
+import { desktopCall } from "./lib/desktop-call.ts";
+import { replyCalls } from "./lib/reply-calls.ts";
 
 const kept = 20;
 const route = "/mcp";
@@ -24,6 +26,16 @@ const unconfigured = (message: string) =>
   Object.assign(new Error(message), { name: "NeedsConfigurationError" });
 
 export default function plugin(bb: BbPluginApi) {
+  registerBridge(bb, { desktopCall, tunnelState });
+}
+
+export function registerBridge(
+  bb: BbPluginApi,
+  desktop: {
+    desktopCall: typeof desktopCall;
+    tunnelState: typeof tunnelState;
+  },
+) {
   const settings = bb.settings.define({
     apiKey: {
       type: "string",
@@ -73,6 +85,13 @@ export default function plugin(bb: BbPluginApi) {
         ),
       default: "",
     },
+    callOnReply: {
+      type: "boolean",
+      label: "Call Dot on new replies (Windows)",
+      description:
+        "When an open thread finishes, open Dot on this desktop and start a voice call. This can turn on your microphone even while another app is in front. Requires a connected tunnel.",
+      default: false,
+    },
     sending: {
       type: "boolean",
       label: "Let Dot send tasks",
@@ -82,6 +101,18 @@ export default function plugin(bb: BbPluginApi) {
     },
   });
   const allowed = granted(bb.sdk.threads, () => settings.get());
+  const voice = replyCalls(
+    bb,
+    allowed,
+    async () => {
+      const s = await settings.get();
+      return s.callOnReply && s.tunnel && !!s.apiKey && !!s.tunnelId;
+    },
+    async () =>
+      (await desktop.tunnelState(bb.storage.experimental_directory())) ===
+      "connected to OpenAI",
+    (signal) => desktop.desktopCall(true, signal),
+  );
 
   // The only trace that does not depend on what Dot tells the owner. It carries
   // the thread title, and a click opens the thread with the whole text.
@@ -112,7 +143,7 @@ export default function plugin(bb: BbPluginApi) {
     return next;
   }
   const handler = mcp(
-    desk(bb.sdk.threads, allowed),
+    desk(bb.sdk.threads, allowed, voice.recent),
     tasks(bb, allowed, async () => (await settings.get()).sending, notify),
     record,
     // An error text may quote a thread, so only its name is logged.
@@ -137,12 +168,18 @@ export default function plugin(bb: BbPluginApi) {
 
   let changed = new AbortController();
   settings.onChange((next, previous) => {
-    if (
+    const reconnect =
       next.tunnel !== previous.tunnel ||
       next.tunnelId !== previous.tunnelId ||
-      next.apiKey !== previous.apiKey
+      next.apiKey !== previous.apiKey;
+    if (
+      reconnect ||
+      next.callOnReply !== previous.callOnReply ||
+      next.threads !== previous.threads ||
+      next.access !== previous.access
     )
-      changed.abort();
+      voice.reset();
+    if (reconnect) changed.abort();
   });
   async function connect(signal: AbortSignal) {
     const { tunnel, tunnelId, apiKey } = await settings.get();
@@ -200,6 +237,27 @@ export default function plugin(bb: BbPluginApi) {
       name: "dot-bridge",
       summary: "What ChatGPT Dot can see in BB",
       commands: {
+        "check-call": cliCommand({
+          summary:
+            "Open Dot and check the voice call button without starting a call",
+          async run(_input, ctx) {
+            try {
+              const status = await desktop.desktopCall(
+                false,
+                ctx.signal ?? new AbortController().signal,
+              );
+              return {
+                exitCode: status === "ready" ? 0 : 1,
+                stdout: "Dot voice button: " + status + "\n",
+              };
+            } catch {
+              return {
+                exitCode: 1,
+                stderr: "Could not check the Dot voice button.\n",
+              };
+            }
+          },
+        }),
         status: cliCommand({
           summary: "Tunnel state, open threads and recent calls with codes",
           async run(_input, ctx) {
@@ -207,7 +265,8 @@ export default function plugin(bb: BbPluginApi) {
               ctx.signal ?? new AbortController().signal,
             );
             const recent = await calls();
-            const { access, sending, tunnel } = await settings.get();
+            const { access, sending, tunnel, callOnReply } =
+              await settings.get();
             return {
               exitCode: 0,
               stdout: [
@@ -222,6 +281,7 @@ export default function plugin(bb: BbPluginApi) {
                   : "Open to Dot: " +
                     (rows.map(titleOf).join("; ") || "no threads"),
                 "Tasks from calls: " + (sending ? "on" : "off"),
+                "Call Dot on reply: " + (callOnReply ? "on" : "off"),
                 recent.length ? "Recent calls:" : "No calls yet.",
                 ...recent.map(
                   (c) =>

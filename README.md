@@ -52,6 +52,17 @@ Nothing is open at first.
 
 After you turn task sending on or off, or update the plugin, press **Refresh tools** in the ChatGPT settings of the server. Until then Dot keeps the old list of tools.
 
+## Call Dot when a reply arrives on Windows
+
+1. Connect the tunnel and select the BB threads Dot may read. In ChatGPT, refresh the server's tools and check that Dot can use `bb_report`.
+2. Run `bb dot-bridge check-call`. This opens Dot and looks for the **Start call** button without pressing it. A result of `ready` means the button is available. If Windows or ChatGPT asks for microphone permission, handle that yourself during a manual call.
+3. Turn on **Call Dot on new replies (Windows)**. This is off by default. **A new reply can activate your computer's microphone even when you are using another app.** The call takes place on the Windows desktop running BB.
+4. When a thread finishes and the call opens, ask “Что там ответили?” or “What did they reply?” Dot can use `bb_report` without a thread name to read the reply that triggered the call. Naming a thread explicitly asks for its latest report.
+
+The bridge attempts at most one call per minute across all open threads. Replies inside that minute do not replace the first reply. Its reference lasts up to ten minutes, until another call, a change to access or connection settings, or a plugin restart. The bridge checks access again when Dot requests a report. It never pastes a reply into a chat or a URL.
+
+This feature uses the packaged ChatGPT app on an unlocked Windows desktop. It opens `codex://dots` and uses Windows UI Automation to operate the call button. A ChatGPT update or a different interface language can change that button. If a call does not start, check `bb plugin logs dot-bridge` and run the button check again.
+
 ## Sending a task
 
 Say "tell the producer to…" and Dot sends it at once. It asks only when the recipient is unclear. A working agent takes the task into its current work right away. To let it finish first, say "when it is done, tell the producer to…". The same words do not go to the same thread twice within 10 minutes, so a dropped connection cannot double a task.

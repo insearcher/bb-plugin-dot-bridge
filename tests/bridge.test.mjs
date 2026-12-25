@@ -19,7 +19,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { deflateRawSync } from "node:zlib";
-import plugin from "../server.ts";
+import plugin, { registerBridge } from "../server.ts";
 import { ago, validThreads, maxReport } from "../lib/desk.ts";
 import { clientPath, ensureClient, unzip } from "../lib/client.ts";
 import { preface } from "../lib/tasks.ts";
@@ -150,6 +150,178 @@ async function call(h, name, args = {}) {
   const { result } = await rpc(h, "tools/call", { name, arguments: args });
   return { error: !!result.isError, text: result.content[0].text };
 }
+
+function voiceHost(t, options = {}) {
+  const events = [
+    started(1, 1),
+    message(2, 1, "First reply"),
+    ended(3, 1, "completed", Date.now()),
+  ];
+  const launches = [];
+  const rows = [producer, other, secret];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "dot-bridge",
+    settings: {
+      apiKey: "sk-test",
+      tunnelId: "tunnel_test",
+      threads: "thr_one thr_two",
+      ...options.settings,
+    },
+    sdk: {
+      threads: { list: async () => rows, events: { list: reader(events) } },
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  registerBridge(bb, {
+    tunnelState: async () => options.state ?? "connected to OpenAI",
+    desktopCall: async (dial, signal) => {
+      launches.push(dial);
+      if (options.launch) return options.launch(signal);
+      return dial ? "requested" : "ready";
+    },
+  });
+  async function idle(thread = producer, lastAssistantText = "First reply") {
+    const { errors } = await harness.behavior.emitThreadEvent("thread.idle", {
+      thread,
+      lastAssistantText,
+    });
+    assert.deepEqual(errors, []);
+  }
+  return { harness, events, rows, launches, idle };
+}
+
+test("voice calls require opt-in and a connected tunnel, the CLI only inspects the button", async (t) => {
+  const h = voiceHost(t);
+  await h.idle();
+  assert.deepEqual(h.launches, []);
+  const check = await h.harness.behavior.runCli(["check-call"]);
+  assert.equal(check.exitCode, 0);
+  assert.match(check.stdout, /ready/);
+  assert.deepEqual(h.launches, [false]);
+  for (const options of [
+    { settings: { tunnel: false } },
+    { settings: { apiKey: "" } },
+    { state: "connecting" },
+  ]) {
+    const x = voiceHost(t, {
+      ...options,
+      settings: { callOnReply: true, ...options.settings },
+    });
+    await x.idle();
+    assert.deepEqual(x.launches, []);
+  }
+});
+
+test("a call pins the specific reply across other turns and checks current thread access", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await Promise.all([h.idle(), h.idle()]);
+  assert.deepEqual(h.launches, [true]);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "Later reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  await h.idle(producer, "Later reply");
+  assert.deepEqual(h.launches, [true]);
+  const pinned = await call(h.harness, "bb_report");
+  assert.match(pinned.text, /First reply/);
+  assert.doesNotMatch(pinned.text, /Later reply/);
+  assert.match(
+    (await call(h.harness, "bb_report", { thread: "thr_one" })).text,
+    /Later reply/,
+  );
+  h.rows.shift();
+  const closed = await call(h.harness, "bb_report");
+  assert.equal(closed.error, true);
+  assert.doesNotMatch(closed.text, /First reply|Later reply/);
+  assert.doesNotMatch(
+    JSON.stringify(h.harness.inspection.logEntries),
+    /First reply|Later reply/,
+  );
+});
+
+test("rewritten history cannot substitute another reply for a call", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await h.idle();
+  h.events.splice(
+    0,
+    3,
+    started(1, 2),
+    message(2, 2, "Replacement"),
+    ended(3, 2, "completed", Date.now()),
+  );
+  const result = await call(h.harness, "bb_report");
+  assert.equal(result.error, true);
+  assert.doesNotMatch(result.text, /Replacement/);
+});
+
+test("the call reference expires and later replies can request new calls", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await h.idle();
+  t.mock.timers.tick(600_001);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "New reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  await h.idle(producer, "New reply");
+  assert.deepEqual(h.launches, [true, true]);
+  assert.match((await call(h.harness, "bb_report")).text, /New reply/);
+});
+
+test("no call for closed, silent, interrupted, old or nested replies", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await h.idle(producer, null);
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: secret.id })));
+  await h.idle(secret);
+  h.events.push(started(4, 2), ended(5, 2, "completed", Date.now()));
+  await h.idle();
+  h.events.push(
+    started(6, 3),
+    message(7, 3, "Nested", "tool"),
+    ended(8, 3, "completed", Date.now()),
+  );
+  await h.idle();
+  h.events.push(
+    started(9, 4),
+    message(10, 4, "Stopped"),
+    ended(11, 4, "interrupted", Date.now()),
+  );
+  await h.idle();
+  h.events.push(started(12, 5), message(13, 5, "Old"), ended(14, 5));
+  await h.idle();
+  assert.deepEqual(h.launches, []);
+});
+
+test("disabling calls cancels a pending launch and drops the reply reference", async (t) => {
+  const started = Promise.withResolvers();
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async (signal) => {
+      started.resolve(signal);
+      await once(signal, "abort");
+      return "unavailable";
+    },
+  });
+  const pending = h.idle();
+  const signal = await started.promise;
+  await h.harness.behavior.setSettings({ callOnReply: false });
+  await pending;
+  assert.equal(signal.aborted, true);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
+test("a failed launch does not choose a thread for the next report", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => "unavailable",
+  });
+  await h.idle();
+  assert.deepEqual(h.launches, [true]);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
 
 test("a 2025 client connects and sees only the read-only tools", async (t) => {
   const h = setup(t);
