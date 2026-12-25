@@ -58,7 +58,7 @@ After you turn task sending on or off, or update the plugin, press **Refresh too
 1. Connect the tunnel and select the BB threads Dot may read. In ChatGPT, refresh the server's tools and check that Dot can use `bb_report`.
 2. Run `bb dot-bridge check-call`. This opens Dot and looks for the **Start call** button without pressing it. A result of `ready` means the button is available. If Windows or ChatGPT asks for microphone permission, handle that yourself during a manual call.
 3. Click the phone icon at the bottom of the BB sidebar and turn on **Dot calls**. The switch is off by default and controls the same setting as **Incoming Dot calls on new replies (Windows)** in the plugin settings.
-4. When a thread finishes, a call window appears above other apps on the Windows PC running BB. It shows the thread title. Choose **Ответить** to open Dot and start the microphone, or **Отклонить** to dismiss it. Closing the window, pressing Escape while it has focus, or waiting 30 seconds also dismisses it without opening ChatGPT.
+4. When a thread finishes, a call window appears above other apps on the Windows PC running BB. It shows the thread title and plays a double ring every three seconds. Choose **Ответить** to open Dot and start the microphone, or **Отклонить** to dismiss it. Closing the window, pressing Escape while it has focus, or waiting 30 seconds also dismisses it without opening ChatGPT. The sound stops when the window closes.
 5. Ask “Что там ответили?” or “What did they reply?” Dot can use `bb_report` without a thread name to read the reply that triggered the call. Naming a thread explicitly asks for its latest report.
 
 <img src="screenshots/incoming-call.png" width="360" alt="Dot incoming call window with decline and answer buttons">
@@ -67,7 +67,7 @@ Turning the switch off closes a pending invitation and prevents future ones. If 
 
 Each completed reply gets its own invitation. When several threads finish together, the windows appear one at a time. Once you answer, the bridge remembers the reply for up to ten minutes, until another accepted call, a change to access or connection settings, or a plugin restart. The bridge checks access again when Dot requests a report. It never pastes a reply into a chat or a URL.
 
-Run `bb dot-bridge check-invite` to preview the window. Neither button opens ChatGPT during this check. Run `bb dot-bridge status` for the last invitation outcome.
+Run `bb dot-bridge check-invite` to preview the window and ringtone. Neither button opens ChatGPT during this check. Run `bb dot-bridge status` for the last invitation outcome.
 
 This feature uses the packaged ChatGPT app on an unlocked Windows desktop. It opens `codex://dots` and uses Windows UI Automation to operate the call button. A ChatGPT update or a different interface language can change that button. If a call does not start, check `bb plugin logs dot-bridge` and run the button check again.
 

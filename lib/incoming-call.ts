@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { windowsScript } from "./windows-script.ts";
 
 const script = String.raw`
@@ -105,14 +106,32 @@ if ([Windows.SystemParameters]::ClientAreaAnimation) {
   $pulse.To = 0
   $ripple.BeginAnimation([Windows.UIElement]::OpacityProperty,$pulse)
 }
+$player = [System.Media.SoundPlayer]::new($env:DOT_BRIDGE_RING)
+$window.Add_ContentRendered({
+  try {
+    $player.Load()
+    $player.PlayLooping()
+  } catch {
+    [System.Media.SystemSounds]::Exclamation.Play()
+  }
+})
 $timer.Start()
-try { [void]$window.ShowDialog() } finally { $timer.Stop() }
+try {
+  [void]$window.ShowDialog()
+} finally {
+  $timer.Stop()
+  $player.Stop()
+  $player.Dispose()
+}
 return $window.Tag
 `;
 
 export async function incomingCall(title: string, signal: AbortSignal) {
   if (process.platform !== "win32") return false;
   const result = await windowsScript(script, signal, 36_000, {
+    DOT_BRIDGE_RING: fileURLToPath(
+      new URL("../assets/dot-ring.wav", import.meta.url),
+    ),
     DOT_BRIDGE_THREAD: title
       .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ")
       .slice(0, 160),

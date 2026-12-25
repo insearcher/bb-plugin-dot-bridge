@@ -252,7 +252,7 @@ export function registerBridge(
       commands: {
         "check-invite": cliCommand({
           summary:
-            "Preview the incoming call window without opening Dot or using the microphone",
+            "Preview the incoming call window and ringtone without opening Dot or using the microphone",
           async run(_input, ctx) {
             if (process.platform !== "win32")
               return {
