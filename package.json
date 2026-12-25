@@ -40,7 +40,8 @@
   },
   "scripts": {
     "build": "bb plugin build .",
-    "check": "prettier --check \"*.{ts,json,md}\" lib tests docs && tsc",
+    "build:voice": "dotnet publish native/VoiceWindow.csproj -c Release -o bin/voice",
+    "check": "prettier --check \"*.{ts,json,md}\" lib tests docs native/web && tsc",
     "test": "node --import tsx --test tests/*.test.mjs"
   },
   "dependencies": {

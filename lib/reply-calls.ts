@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { invitationTitle, type Granted } from "./desk.ts";
+import { invitationTitle, type Granted, type Thread } from "./desk.ts";
 import { completedReply, type Reply } from "./last-report.ts";
 
 const maxEventAge = 60_000;
@@ -20,6 +20,12 @@ export function replyCalls(
     reply: Reply,
     title?: string | null,
   ) => Promise<string>,
+  standalone?: (
+    source: Thread,
+    reply: Reply,
+    signal: AbortSignal,
+    status: (value: string) => void,
+  ) => Promise<string | undefined>,
 ) {
   let session = new AbortController();
   let current: { reply: Reply; acceptedAt: number } | undefined;
@@ -44,6 +50,17 @@ export function replyCalls(
     const signal = AbortSignal.any([round, AbortSignal.timeout(60_000)]);
     const [source] = await allowed.list(signal, reply.threadId);
     if (!source || signal.aborted) return;
+    if (standalone) {
+      const status = (value: string) => {
+        if (!round.aborted) outcome = value;
+      };
+      const result = await standalone(source, reply, round, status);
+      if (result !== undefined) {
+        status(result);
+        return;
+      }
+      if (round.aborted) return;
+    }
     if (!(await connected())) {
       if (!signal.aborted) {
         outcome = "skipped, tunnel disconnected";

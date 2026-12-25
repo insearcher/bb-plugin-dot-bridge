@@ -27,12 +27,13 @@ export function tasks(
       task: string,
       when: When,
       signal: AbortSignal,
+      liveReply?: Reply,
     ) {
       const text = task.trim();
       if (!text) throw new Notice("The task is empty.");
-      const reply = recent?.();
+      const reply = liveReply ?? recent?.();
       const t = await allowed.find(name, signal, reply);
-      if (recent?.() !== reply)
+      if (signal.aborted || (!liveReply && recent?.() !== reply))
         throw new Notice(
           "The call changed. Confirm the recipient with the owner.",
         );
@@ -56,7 +57,16 @@ export function tasks(
           // Both modes start a turn when the agent is idle.
           mode: when === "now" ? "steer-if-active" : "queue-if-active",
           originPluginId: bb.pluginId,
-          input: [{ type: "text", mentions: [], text: preface + text }],
+          input: [
+            {
+              type: "text",
+              mentions: [],
+              text:
+                (liveReply
+                  ? "Confirmed by the owner in BB Voice. Ask before irreversible actions.\n\n"
+                  : preface) + text,
+            },
+          ],
         });
         queued = sent.delivery === "queued";
       } catch {

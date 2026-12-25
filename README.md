@@ -11,7 +11,11 @@ Call ChatGPT Dot from your phone, ask what your [BB](https://getbb.app) agents a
 
 The exchange above is an example. It works with the phone locked.
 
-## What you need
+## Voice modes
+
+ChatGPT Dot remains the default. The optional [BB Voice](#bb-voice-on-windows) client handles incoming calls in its own window, with a fresh GPT-Live conversation for each reply. It works independently of the Dot tunnel. Choose one client for incoming calls in the Dot Bridge settings.
+
+## What you need for ChatGPT Dot
 
 - BB 0.52 or later on Windows, macOS or Linux, x64 or arm64. Windows x64 has been tested with the SDK's fake host and a local tunnel endpoint. A live call through BB is still unverified.
 - A ChatGPT account with Dot and custom MCP servers.
@@ -70,6 +74,21 @@ Each completed reply gets its own invitation. When several threads finish togeth
 Run `bb dot-bridge check-invite` to preview the window and ringtone. Neither button opens ChatGPT during this check. Run `bb dot-bridge status` for the last invitation outcome.
 
 This feature uses the packaged ChatGPT app on an unlocked Windows desktop. It opens `codex://dots` and uses Windows UI Automation to operate the call button. A ChatGPT update or a different interface language can change that button. If a call does not start, check `bb plugin logs dot-bridge` and run the button check again.
+
+## BB Voice on Windows
+
+BB Voice uses the OpenAI Live API and has no access to your personal Dot's memory or other chats. It requires Windows x64, the .NET 10 Desktop Runtime and Microsoft Edge WebView2 Runtime. For a fresh source checkout, install the .NET 10 SDK and run `npm run build:voice` once before using this mode. This builds `bin/voice/BBVoice.exe`. The plugin launches the executable for you.
+
+1. In **BB → Settings → Plugins → Dot Bridge**, choose which threads to allow and enable **Incoming Dot calls on new replies (Windows)**.
+2. Create a separate [OpenAI project key](https://platform.openai.com/api-keys) with [Live API write access](https://developers.openai.com/api/docs/guides/voice-webrtc?voice-api=live#use-instant-connect). Save it in **GPT-Live API key**. Keep the existing tunnel key in its own field.
+3. Turn on **Use standalone BB Voice (GPT-Live)**. Turn it off to go back to ChatGPT Dot. The phone switch in the BB sidebar controls incoming calls for either client.
+4. Choose **Ответить** to connect and discuss just that reply. The window shows live captions. Use the microphone button to mute and **Завершить** to disconnect. If task sending is enabled, choose **В тред**, review or edit the last transcribed phrase and press **Отправить**. Only the original thread can receive it.
+
+Run `bb dot-bridge check-live` to try the UI with a sample conversation. The offline demo cannot request a microphone, call the API or send a BB task. It works without a key and leaves the selected client unchanged.
+
+![BB Voice conversation in offline demo mode](screenshots/bb-voice.png)
+
+**Usage and privacy.** The bridge prepares an [Instant Connect ticket](https://developers.openai.com/api/docs/guides/voice-latency-cost) during ringing. Ticket preparation incurs no voice duration charge. Accepting a call starts separately billed API use. The project key stays in the plugin. After acceptance, the selected title, up to 6,000 characters of the completed reply and microphone audio can reach OpenAI. Call captions stay in window memory and the bridge requests `store: false`. Declining or timing out closes the window without starting the session. A missing or rejected Live key shows an error in the window and cannot trigger ChatGPT Dot.
 
 ## Sending a task
 

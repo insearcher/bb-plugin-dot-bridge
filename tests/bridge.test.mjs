@@ -189,6 +189,7 @@ function voiceHost(t, options = {}) {
   t.after(() => harness.lifecycle.dispose());
   const voice = registerBridge(bb, {
     tunnelState: async () => options.state ?? "connected to OpenAI",
+    liveWindow: options.liveWindow,
     incomingCall: async (title, signal) => {
       invitations.push(title);
       return options.invite ? options.invite(signal) : true;
@@ -225,6 +226,117 @@ function voiceHost(t, options = {}) {
     sent,
   };
 }
+
+test("the separate client is opt-in and does not change Dot by default", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true, liveApiKey: "sk-live-only" },
+    liveWindow: async () => assert.fail("unexpected separate window"),
+  });
+  await h.idle();
+  assert.deepEqual(h.launches, [true]);
+  const result = await h.harness.behavior.runCli(["status"]);
+  assert.match(result.stdout, /Voice client: ChatGPT Dot/);
+  assert.doesNotMatch(result.stdout, /sk-live-only/);
+});
+
+test(
+  "BB Voice works without a tunnel and rechecks the exact reply for pickup and tasks",
+  { skip: !windows },
+  async (t) => {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        standaloneVoice: true,
+        liveApiKey: "sk-live-only",
+        apiKey: "",
+        tunnelId: "",
+        tunnel: false,
+        sending: true,
+      },
+      state: "not running",
+      liveWindow: async (options, signal) => {
+        assert.equal(options.key, "sk-live-only");
+        assert.equal(options.threadId, producer.id);
+        assert.equal(options.title, producer.title);
+        h.events.push(
+          started(4, 2),
+          message(5, 2, "Later reply"),
+          ended(6, 2, "completed", Date.now()),
+        );
+        const context = await options.accept(signal);
+        assert.deepEqual(context, {
+          topic: producer.title,
+          report: "First reply",
+          sending: true,
+        });
+        assert.equal(await options.send("Clarify", signal), true);
+        h.rows.shift();
+        assert.equal(await options.accept(signal), undefined);
+        assert.equal(await options.send("Should not go", signal), false);
+        return "call ended";
+      },
+    });
+    await h.idle();
+    assert.equal(h.voice.status(), "call ended");
+    assert.deepEqual(h.sent, [producer.id]);
+    assert.deepEqual(h.invitations, []);
+    assert.deepEqual(h.launches, []);
+    assert.equal(h.voice.recent(), undefined);
+    const result = await h.harness.behavior.runCli(["status"]);
+    assert.match(result.stdout, /Voice client: BB Voice/);
+    assert.doesNotMatch(result.stdout, /sk-live-only/);
+  },
+);
+
+test(
+  "BB Voice does not reuse the tunnel secret or silently switch back to Dot",
+  { skip: !windows },
+  async (t) => {
+    let shown = 0;
+    const h = voiceHost(t, {
+      settings: { callOnReply: true, standaloneVoice: true },
+      liveWindow: async (options, signal) => {
+        shown++;
+        assert.ok(!options.key);
+        assert.equal(await options.accept(signal), undefined);
+        return "missing";
+      },
+    });
+    await h.idle();
+    assert.equal(shown, 1);
+    assert.deepEqual(h.launches, []);
+    assert.match(
+      (await h.harness.behavior.runCli(["status"])).stdout,
+      /GPT-Live key: missing/,
+    );
+  },
+);
+
+test(
+  "switching the voice provider cancels the independent window",
+  { skip: !windows },
+  async (t) => {
+    const opened = Promise.withResolvers();
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        standaloneVoice: true,
+        liveApiKey: "sk-live",
+      },
+      liveWindow: async (options, signal) => {
+        opened.resolve(signal);
+        await once(signal, "abort");
+        return "dismissed";
+      },
+    });
+    const wait = h.idle();
+    const signal = await opened.promise;
+    await h.harness.behavior.setSettings({ standaloneVoice: false });
+    await wait;
+    assert.equal(signal.aborted, true);
+    assert.equal(h.voice.status(), "waiting for a reply");
+  },
+);
 
 test("all visible threads can ring on completion, including project folders and children", async (t) => {
   for (const fields of [

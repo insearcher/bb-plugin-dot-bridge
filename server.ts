@@ -7,7 +7,9 @@ import {
   allVisible,
   desk,
   granted,
+  invitationTitle,
   listed,
+  maxReport,
   maxThreads,
   unlisted,
   validThreads,
@@ -19,6 +21,8 @@ import { desktopCall } from "./lib/desktop-call.ts";
 import { replyCalls } from "./lib/reply-calls.ts";
 import { incomingCall } from "./lib/incoming-call.ts";
 import { callSettings } from "./lib/call-settings.ts";
+import { liveWindow } from "./lib/live-call.ts";
+import { completedReply } from "./lib/last-report.ts";
 
 const kept = 20;
 const route = "/mcp";
@@ -28,7 +32,7 @@ const unconfigured = (message: string) =>
   Object.assign(new Error(message), { name: "NeedsConfigurationError" });
 
 export default function plugin(bb: BbPluginApi) {
-  registerBridge(bb, { desktopCall, tunnelState, incomingCall });
+  registerBridge(bb, { desktopCall, tunnelState, incomingCall, liveWindow });
 }
 
 export function registerBridge(
@@ -36,6 +40,7 @@ export function registerBridge(
   desktop: {
     desktopCall: typeof desktopCall;
     incomingCall: typeof incomingCall;
+    liveWindow?: typeof liveWindow;
     tunnelState: typeof tunnelState;
   },
 ) {
@@ -93,14 +98,28 @@ export function registerBridge(
       type: "boolean",
       label: "Incoming Dot calls on new replies (Windows)",
       description:
-        "Show the finished thread on this PC. Answering sends Dot a short notice with the thread title and reference when its composer is empty, then starts voice. The microphone can turn on. A connected tunnel is required.",
+        "Show a call window for completed replies. The default opens ChatGPT Dot on answer. The optional BB Voice window connects directly to GPT-Live. Both modes use the selected threads.",
       default: false,
+    },
+    standaloneVoice: {
+      type: "boolean",
+      label: "Use standalone BB Voice (GPT-Live)",
+      description:
+        "Optional Windows client for incoming calls. Keeps ChatGPT closed. Uses separate paid API access. Answering shares this reply and enables the microphone. Turn off to return to Dot.",
+      default: false,
+    },
+    liveApiKey: {
+      type: "string",
+      secret: true,
+      label: "GPT-Live API key",
+      description:
+        "For BB Voice only. Use an OpenAI project key with Live API write access. The Tunnels key stays separate.",
     },
     sending: {
       type: "boolean",
       label: "Let Dot send tasks",
       description:
-        "Dot sends a task to any thread open to it as soon as you ask. BB notifies you about every task.",
+        "Dot sends tasks when asked. In BB Voice, review and confirm the text before sending it to the calling thread.",
       default: false,
     },
   });
@@ -110,18 +129,74 @@ export function registerBridge(
       (await settings.experimental_set({ callOnReply: value })).callOnReply,
   });
   const allowed = granted(bb.sdk.threads, () => settings.get());
+  const liveTasks = tasks(
+    bb,
+    allowed,
+    async () => (await settings.get()).sending,
+    notify,
+  );
   const voice = replyCalls(
     bb,
     allowed,
     async () => {
       const s = await settings.get();
-      return s.callOnReply && s.tunnel && !!s.apiKey && !!s.tunnelId;
+      return (
+        s.callOnReply &&
+        (s.standaloneVoice || (s.tunnel && !!s.apiKey && !!s.tunnelId))
+      );
     },
     async () =>
       (await desktop.tunnelState(bb.storage.experimental_directory())) ===
       "connected to OpenAI",
     desktop.incomingCall,
     (signal, reply, title) => desktop.desktopCall(true, signal, reply, title),
+    async (source, reply, signal, status) => {
+      const config = await settings.get();
+      if (!config.standaloneVoice) return;
+      if (!config.callOnReply || signal.aborted) return "cancelled";
+      if (!desktop.liveWindow || process.platform !== "win32")
+        return "BB Voice requires Windows";
+      const context = async (check: AbortSignal) => {
+        const s = await settings.get();
+        if (
+          !s.standaloneVoice ||
+          !s.callOnReply ||
+          !s.liveApiKey?.trim() ||
+          check.aborted
+        )
+          return;
+        const [thread] = await allowed.list(check, reply.threadId);
+        if (!thread || check.aborted) return;
+        const result = await completedReply(
+          bb.sdk.threads.events.list,
+          thread.id,
+          check,
+          reply,
+        );
+        if (!result || check.aborted) return;
+        return {
+          topic: thread.title?.trim().slice(0, 200) || "",
+          report: result.report.text.slice(0, maxReport),
+          sending: s.sending,
+        };
+      };
+      status("BB Voice ringing");
+      return desktop.liveWindow(
+        {
+          title: invitationTitle(source),
+          threadId: source.id,
+          key: config.liveApiKey?.trim(),
+          status,
+          accept: context,
+          send: async (text, check) => {
+            if (!(await context(check))?.sending || check.aborted) return false;
+            await liveTasks.send(reply.threadId, text, "now", check, reply);
+            return true;
+          },
+        },
+        signal,
+      );
+    },
   );
 
   // The only trace that does not depend on what Dot tells the owner. It carries
@@ -192,16 +267,24 @@ export function registerBridge(
       next.apiKey !== previous.apiKey;
     if (
       reconnect ||
+      next.standaloneVoice !== previous.standaloneVoice ||
+      next.liveApiKey !== previous.liveApiKey ||
+      (next.standaloneVoice && next.sending !== previous.sending) ||
       next.callOnReply !== previous.callOnReply ||
       next.threads !== previous.threads ||
       next.access !== previous.access
     )
       voice.reset();
-    if (reconnect) changed.abort();
+    if (
+      reconnect ||
+      (next.standaloneVoice !== previous.standaloneVoice &&
+        (!next.tunnelId || !next.apiKey))
+    )
+      changed.abort();
   });
   async function connect(signal: AbortSignal) {
-    const { tunnel, tunnelId, apiKey } = await settings.get();
-    if (!tunnel) {
+    const { tunnel, tunnelId, apiKey, standaloneVoice } = await settings.get();
+    if (!tunnel || (standaloneVoice && (!apiKey || !tunnelId))) {
       if (!signal.aborted) await once(signal, "abort");
       return;
     }
@@ -255,6 +338,31 @@ export function registerBridge(
       name: "dot-bridge",
       summary: "What ChatGPT Dot can see in BB",
       commands: {
+        "check-live": cliCommand({
+          summary:
+            "Preview BB Voice offline without API usage, microphone access or sending tasks",
+          async run(_input, ctx) {
+            if (process.platform !== "win32" || !desktop.liveWindow)
+              return { exitCode: 1, stderr: "BB Voice requires Windows.\n" };
+            try {
+              await desktop.liveWindow(
+                {
+                  title: "Сборка BB Pets для Windows",
+                  threadId: "demo",
+                  preview: true,
+                },
+                ctx.signal ?? new AbortController().signal,
+              );
+              return { exitCode: 0, stdout: "Offline preview closed.\n" };
+            } catch {
+              return {
+                exitCode: 1,
+                stderr:
+                  "BB Voice could not start. Check the Windows build and WebView2 runtime.\n",
+              };
+            }
+          },
+        }),
         "check-invite": cliCommand({
           summary:
             "Preview the incoming call window and ringtone without opening Dot or using the microphone",
@@ -303,8 +411,14 @@ export function registerBridge(
           async run() {
             const recent = await calls();
             const reply = voice.recent();
-            const { access, sending, tunnel, callOnReply } =
-              await settings.get();
+            const {
+              access,
+              sending,
+              tunnel,
+              callOnReply,
+              standaloneVoice,
+              liveApiKey,
+            } = await settings.get();
             return {
               exitCode: 0,
               stdout: [
@@ -316,6 +430,14 @@ export function registerBridge(
                 ...(reply ? ["Call thread: " + reply.threadId] : []),
                 "Tasks from calls: " + (sending ? "on" : "off"),
                 "Incoming Dot calls: " + (callOnReply ? "on" : "off"),
+                "Voice client: " +
+                  (standaloneVoice ? "BB Voice (GPT-Live)" : "ChatGPT Dot"),
+                ...(standaloneVoice
+                  ? [
+                      "GPT-Live key: " +
+                        (liveApiKey?.trim() ? "configured" : "missing"),
+                    ]
+                  : []),
                 ...(callOnReply ? ["Last invitation: " + voice.status()] : []),
                 recent.length ? "Recent calls:" : "No calls yet.",
                 ...recent.map(

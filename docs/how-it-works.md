@@ -37,6 +37,14 @@ Before starting voice, the bridge looks for one visible Dot editor with a disabl
 
 The bridge keeps the thread ID, turn ID, completion sequence and time in memory for up to ten minutes from pickup. During this interval `bb_overview`, `bb_thread` and `bb_report` all reread only that completion, including for clients with cached tool descriptions. They never list other threads. Task dispatch checks the same thread and rejects a different recipient. The scope applies to all authorized MCP clients using this bridge.
 
+## Standalone voice
+
+When `standaloneVoice` is enabled, the incoming call queue starts a Windows WebView2 process for each eligible completion. The plugin and window communicate through redirected standard streams. The embedded page runs under a local virtual origin. The plugin sends the title and ID to the window for display and keeps its Live API key in the server process.
+
+The window creates an audio transceiver and data channel without capturing a microphone. The plugin posts the SDP offer and generic session settings to the Live Instant Connect endpoint. The offer and answer can arrive in either order relative to pickup. Before releasing the report, BB checks the selected thread, the completed turn, the API key setting and the call switch again. Only then can the window attach a microphone and activate the ticket. After `session.started`, the window sends bounded factual context and a separate instruction to introduce the result in Russian. Text from the report never becomes executable HTML.
+
+The user can review a transcript excerpt and confirm a task. The plugin checks the send permission and the original completion again, resolves the recipient from its own call state and applies the same duplicate protection as Dot. A model event cannot submit a task. Ending a call stops microphone capture, requests `session.close` and waits briefly for `session.closed` before releasing the peer connection. Changing the mode, access settings or key aborts the active client.
+
 ## Sending once
 
 An early version read every task back and waited for a yes. On a walk that was tiresome, so sending is now one step.
