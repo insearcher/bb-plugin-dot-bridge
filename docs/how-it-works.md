@@ -27,7 +27,7 @@ The report is the final message of the last completed turn. Messages written dur
 
 ## Calls on new replies
 
-The optional Windows listener uses `thread.idle` and requires a nonempty answer, an allowed thread, a recent successful turn with a root message, and a connected tunnel. A one-minute cooldown covers concurrent events across threads. Changing access, connection or call settings aborts a pending launch.
+The optional Windows listener uses `thread.idle` and checks the event history for a recent successful turn with a root message even if the notification omits the answer text. The thread must be allowed and the tunnel connected. Each distinct completion joins a queue so that one invitation appears at a time. Duplicate events for the same thread, turn and completion sequence are ignored. Changing access, connection or call settings cancels pending invitations.
 
 The sidebar phone control and plugin settings share `callOnReply`. The WPF window receives only the thread title as its display text. Its default outcome is decline, including when it closes or times out after 30 seconds. Disabling invitations aborts the window process.
 

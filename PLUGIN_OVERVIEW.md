@@ -10,7 +10,7 @@ Take a walk, call Dot in ChatGPT and ask what your agents are up to. It works wi
 
 ## What stays under your control
 
-No thread is open at first. Open a list of threads, or all your top-level threads except a list. Sending tasks is a separate switch, off by default.
+No thread is open at first. You can list individual threads, allow personal top-level threads, or include all visible threads, even those created through Project Folders and other plugins. The last two modes support exclusions. Sending tasks is a separate switch, off by default.
 
 Titles, states and last reports of open threads go to OpenAI when Dot asks for them, and may stay in its memory.
 

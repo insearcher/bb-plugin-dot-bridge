@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ensureClient, supported } from "./lib/client.ts";
 import {
   ago,
+  allVisible,
   desk,
   granted,
   listed,
@@ -67,11 +68,12 @@ export function registerBridge(
       type: "select",
       label: "Threads open to Dot",
       description:
-        "Titles, states and last reports of open threads go to OpenAI when Dot asks for them. “All except the list” opens your own top-level threads. Child threads and threads created by plugins stay closed.",
-      options: [listed, unlisted],
+        "Dot can read titles, states and reports of open threads and send tasks if enabled. All visible threads includes Project Folders, other plugins and child threads. Both exclusion modes skip hidden and archived threads.",
+      options: [listed, unlisted, allVisible],
       experimental_optionLabels: {
         [listed]: "Only the list",
-        [unlisted]: "All except the list",
+        [unlisted]: "Personal top-level threads except the list",
+        [allVisible]: "All visible threads except the list",
       },
       default: listed,
     },
@@ -248,6 +250,28 @@ export function registerBridge(
       name: "dot-bridge",
       summary: "What ChatGPT Dot can see in BB",
       commands: {
+        "check-invite": cliCommand({
+          summary:
+            "Preview the incoming call window without opening Dot or using the microphone",
+          async run(_input, ctx) {
+            if (process.platform !== "win32")
+              return {
+                exitCode: 1,
+                stderr: "The call window requires Windows.\n",
+              };
+            const accepted = await desktop.incomingCall(
+              "Проверка окна · без звонка",
+              ctx.signal ?? new AbortController().signal,
+            );
+            return {
+              exitCode: 0,
+              stdout:
+                "Preview " +
+                (accepted ? "answered" : "dismissed") +
+                ". Dot was not opened.\n",
+            };
+          },
+        }),
         "check-call": cliCommand({
           summary:
             "Open Dot and check the voice call button without starting a call",
@@ -285,14 +309,19 @@ export function registerBridge(
                   (tunnel
                     ? await tunnelState(bb.storage.experimental_directory())
                     : "off"),
-                access === unlisted
-                  ? "Open to Dot: all top-level threads except the list, " +
+                access === unlisted || access === allVisible
+                  ? "Open to Dot: " +
+                    (access === allVisible
+                      ? "all visible"
+                      : "personal top-level") +
+                    " threads except the list, " +
                     rows.length +
                     " now"
                   : "Open to Dot: " +
                     (rows.map(titleOf).join("; ") || "no threads"),
                 "Tasks from calls: " + (sending ? "on" : "off"),
                 "Incoming Dot calls: " + (callOnReply ? "on" : "off"),
+                ...(callOnReply ? ["Last invitation: " + voice.status()] : []),
                 recent.length ? "Recent calls:" : "No calls yet.",
                 ...recent.map(
                   (c) =>
@@ -311,4 +340,5 @@ export function registerBridge(
       },
     }),
   );
+  return voice;
 }

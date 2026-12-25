@@ -15,6 +15,7 @@ export const maxOverview = 15;
 // Values of the access setting.
 export const listed = "listed";
 export const unlisted = "all-except-listed";
+export const allVisible = "all-visible-except-listed";
 
 const threadId = /^thr_[a-z0-9]+$/;
 export function parseThreads(value: string) {
@@ -87,44 +88,47 @@ const spoken = 8;
 
 // Which threads Dot may touch. The settings are the only grant.
 export function granted(threads: Threads, settings: () => Promise<Access>) {
-  async function list(signal: AbortSignal) {
+  async function list(signal: AbortSignal, only?: string) {
     const { access, threads: value } = await settings();
     const ids = parseThreads(value);
     const alive = (t: Thread) => t.archivedAt == null && t.deletedAt == null;
-    if (access !== unlisted) {
-      if (!ids.length) return [];
+    if (access !== unlisted && access !== allVisible) {
+      if (!ids.length || (only && !ids.includes(only))) return [];
       const rows = await threads.list({
-        threadIds: ids,
+        threadIds: only ? [only] : ids,
         archived: false,
-        limit: ids.length,
+        limit: only ? 1 : ids.length,
         signal,
       });
-      return rows.filter((t) => ids.includes(t.id) && alive(t));
+      return rows.filter(
+        (t) => (!only || t.id === only) && ids.includes(t.id) && alive(t),
+      );
     }
-    // Only conversations the owner started. Children report to their parent,
-    // and threads of other plugins may belong to other people.
     const found = new Map<string, Thread>();
     for (let offset = 0; ; offset += page) {
       signal.throwIfAborted();
       const rows = await threads.list({
         archived: false,
         includeHidden: false,
-        hasParent: false,
+        ...(only ? { threadIds: [only] } : {}),
+        ...(access === unlisted ? { hasParent: false } : {}),
         offset,
-        limit: page,
+        limit: only ? 1 : page,
         signal,
       });
       for (const t of rows)
         if (
           alive(t) &&
+          (!only || t.id === only) &&
           t.visibility === "visible" &&
-          !t.parentThreadId &&
-          !t.lifecycleOwnerThreadId &&
-          !t.originPluginId &&
+          (access === allVisible ||
+            (!t.parentThreadId &&
+              !t.lifecycleOwnerThreadId &&
+              !t.originPluginId)) &&
           !ids.includes(t.id)
         )
           found.set(t.id, t);
-      if (rows.length < page) break;
+      if (only || rows.length < page) break;
     }
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -209,7 +213,7 @@ export function desk(
     async report(name: string | undefined, signal: AbortSignal) {
       const reply = name?.trim() ? undefined : recent?.();
       const t = reply
-        ? (await list(signal)).find((row) => row.id === reply.threadId)
+        ? (await list(signal, reply.threadId))[0]
         : await find(name, signal);
       if (!t)
         throw new Notice("The thread for the call is no longer available.");

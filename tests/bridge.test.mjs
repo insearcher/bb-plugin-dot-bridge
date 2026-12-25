@@ -173,7 +173,7 @@ function voiceHost(t, options = {}) {
     },
   });
   t.after(() => harness.lifecycle.dispose());
-  registerBridge(bb, {
+  const voice = registerBridge(bb, {
     tunnelState: async () => options.state ?? "connected to OpenAI",
     incomingCall: async (title, signal) => {
       invitations.push(title);
@@ -185,15 +185,111 @@ function voiceHost(t, options = {}) {
       return dial ? "requested" : "ready";
     },
   });
-  async function idle(thread = producer, lastAssistantText = "First reply") {
+  async function emit(thread = producer, lastAssistantText = "First reply") {
     const { errors } = await harness.behavior.emitThreadEvent("thread.idle", {
       thread,
       lastAssistantText,
     });
     assert.deepEqual(errors, []);
   }
-  return { harness, events, rows, launches, invitations, idle };
+  async function idle(...args) {
+    await emit(...args);
+    await voice.settled();
+  }
+  return { harness, events, rows, launches, invitations, idle, emit, voice };
 }
+
+test("all visible threads can ring on completion, including project folders and children", async (t) => {
+  for (const fields of [
+    { originPluginId: "project-folders" },
+    {
+      originPluginId: "graph-studio",
+      parentThreadId: "thr_parent",
+      lifecycleOwnerThreadId: "thr_manager",
+    },
+    { originPluginId: "some-plugin" },
+    { parentThreadId: "thr_parent" },
+  ]) {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        access: "all-visible-except-listed",
+        threads: "",
+      },
+    });
+    h.rows[0] = { ...producer, ...fields };
+    await h.idle(h.rows[0], null);
+    assert.deepEqual(h.invitations, [producer.title]);
+    assert.deepEqual(h.launches, [true]);
+    assert.match((await call(h.harness, "bb_report")).text, /First reply/);
+    assert.match(
+      (await call(h.harness, "bb_report", { thread: producer.id })).text,
+      /First reply/,
+    );
+  }
+});
+
+test("all visible keeps exclusions, hidden, deleted and archived threads closed", async (t) => {
+  for (const [fields, threads] of [
+    [{ visibility: "hidden" }, ""],
+    [{ deletedAt: Date.now() }, ""],
+    [{ archivedAt: Date.now() }, ""],
+    [{}, producer.id],
+  ]) {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        access: "all-visible-except-listed",
+        threads,
+      },
+    });
+    h.rows[0] = { ...producer, originPluginId: "project-folders", ...fields };
+    await h.idle(h.rows[0]);
+    assert.deepEqual(h.invitations, []);
+    assert.equal(
+      (await call(h.harness, "bb_report", { thread: producer.id })).error,
+      true,
+    );
+  }
+});
+
+test("nearby completions get separate windows, with duplicate events suppressed", async (t) => {
+  const waiting = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => {
+      if (h.invitations.length === 1) {
+        waiting.resolve();
+        return answer.promise;
+      }
+      return true;
+    },
+  });
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: other.id })));
+  await h.emit();
+  await waiting.promise;
+  await h.emit(other);
+  await h.emit(other);
+  assert.deepEqual(h.invitations, [producer.title]);
+  answer.resolve(false);
+  await h.voice.settled();
+  assert.deepEqual(h.invitations, [producer.title, other.title]);
+  assert.deepEqual(h.launches, [true]);
+  assert.match((await call(h.harness, "bb_report")).text, /Editor/);
+});
+
+test(
+  "the test invitation never starts a voice call",
+  { skip: !windows },
+  async (t) => {
+    const h = voiceHost(t);
+    const preview = await h.harness.behavior.runCli(["check-invite"]);
+    assert.equal(preview.exitCode, 0);
+    assert.equal(h.invitations.length, 1);
+    assert.deepEqual(h.launches, []);
+  },
+);
 
 test("voice calls require opt-in and a connected tunnel, the CLI only inspects the button", async (t) => {
   const h = voiceHost(t);
@@ -278,7 +374,10 @@ test("answering rechecks thread access, exact reply and tunnel state", async (t)
 });
 
 test("a call pins the specific reply across other turns and checks current thread access", async (t) => {
-  const h = voiceHost(t, { settings: { callOnReply: true } });
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => h.invitations.length === 1,
+  });
   await Promise.all([h.idle(), h.idle()]);
   assert.deepEqual(h.invitations, [producer.title]);
   assert.deepEqual(h.launches, [true]);
@@ -288,6 +387,7 @@ test("a call pins the specific reply across other turns and checks current threa
     ended(6, 2, "completed", Date.now()),
   );
   await h.idle(producer, "Later reply");
+  assert.deepEqual(h.invitations, [producer.title, producer.title]);
   assert.deepEqual(h.launches, [true]);
   const pinned = await call(h.harness, "bb_report");
   assert.match(pinned.text, /First reply/);
@@ -339,11 +439,10 @@ test("the call reference expires and later replies can request new calls", async
 
 test("no call for closed, silent, interrupted, old or nested replies", async (t) => {
   const h = voiceHost(t, { settings: { callOnReply: true } });
-  await h.idle(producer, null);
   h.events.push(...h.events.map((e) => ({ ...e, threadId: secret.id })));
   await h.idle(secret);
   h.events.push(started(4, 2), ended(5, 2, "completed", Date.now()));
-  await h.idle();
+  await h.idle(producer, null);
   h.events.push(
     started(6, 3),
     message(7, 3, "Nested", "tool"),

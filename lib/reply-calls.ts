@@ -2,7 +2,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { titleOf, type Granted } from "./desk.ts";
 import { completedReply, type Reply } from "./last-report.ts";
 
-const cooldown = 60_000;
+const maxEventAge = 60_000;
 const lifetime = 10 * 60_000;
 
 export function replyCalls(
@@ -15,7 +15,8 @@ export function replyCalls(
 ) {
   let session = new AbortController();
   let current: Reply | undefined;
-  let lastAttempt = 0;
+  let pending = Promise.resolve();
+  let outcome = "waiting for a reply";
   const seen = new Map<string, number>();
   const recent = () =>
     current && Date.now() - current.completedAt < lifetime
@@ -26,65 +27,109 @@ export function replyCalls(
     session.abort();
     session = new AbortController();
     current = undefined;
+    outcome = "waiting for a reply";
   }
   bb.onDispose(() => session.abort());
-  bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
-    if (!lastAssistantText?.trim()) return;
-    const round = session.signal;
+
+  async function show(reply: Reply, round: AbortSignal) {
+    if (round.aborted || Date.now() - reply.completedAt >= lifetime) return;
     const signal = AbortSignal.any([round, AbortSignal.timeout(60_000)]);
+    const [source] = await allowed.list(signal, reply.threadId);
+    if (!source || signal.aborted) return;
+    if (!(await connected())) {
+      if (!signal.aborted) {
+        outcome = "skipped, tunnel disconnected";
+        bb.log.warn("Skipped Dot call because the tunnel is not connected.");
+      }
+      return;
+    }
+    if (signal.aborted) return;
+    outcome = "incoming call";
+    const accepted = await invite(titleOf(source), signal);
+    if (signal.aborted) return;
+    if (!accepted) {
+      outcome = "dismissed";
+      return;
+    }
+    outcome = "answer no longer available";
+    if (!(await enabled()) || signal.aborted) return;
+    const [open] = await allowed.list(signal, reply.threadId);
+    if (!open || signal.aborted) return;
+    const match = await completedReply(
+      bb.sdk.threads.events.list,
+      reply.threadId,
+      signal,
+      reply,
+    );
+    if (!match || signal.aborted) return;
+    const online = await connected();
+    if (signal.aborted) return;
+    if (!online) {
+      outcome = "skipped, tunnel disconnected";
+      return;
+    }
+    outcome = "starting Dot";
+    const previous = current;
+    current = reply;
+    try {
+      const status = await launch(signal);
+      if (round.aborted) return;
+      outcome = status;
+      if (status === "requested" || status === "active") return;
+      bb.log.warn("Dot call skipped: " + status);
+    } catch {
+      if (!round.aborted) {
+        outcome = "launch failed";
+        bb.log.warn("Could not start the Dot voice call.");
+      }
+    }
+    if (current === reply) current = previous;
+  }
+
+  bb.events.on("thread.idle", async ({ thread }) => {
+    const round = session.signal;
+    const signal = AbortSignal.any([round, AbortSignal.timeout(12_000)]);
     try {
       if (!(await enabled()) || round.aborted) return;
-      const rows = await allowed.list(signal);
-      const source = rows.find((row) => row.id === thread.id);
-      if (!source || round.aborted) return;
+      const [source] = await allowed.list(signal, thread.id);
+      if (signal.aborted) return;
+      if (!source) {
+        outcome = "skipped, thread outside access settings";
+        return;
+      }
       const result = await completedReply(
         bb.sdk.threads.events.list,
         thread.id,
         signal,
       );
-      if (!result || signal.aborted) return;
+      if (signal.aborted) return;
+      if (!result) {
+        outcome = "skipped, no completed reply";
+        return;
+      }
       const { reply } = result;
       const now = Date.now();
-      if (now - reply.completedAt > cooldown || reply.completedAt > now + 5000)
+      if (
+        now - reply.completedAt > maxEventAge ||
+        reply.completedAt > now + 5000
+      )
         return;
-      for (const [key, at] of seen) if (now - at > cooldown) seen.delete(key);
-      const key = JSON.stringify([reply.threadId, reply.turnId]);
+      for (const [key, at] of seen) if (now - at > lifetime) seen.delete(key);
+      const key = JSON.stringify([reply.threadId, reply.turnId, reply.seq]);
       if (seen.has(key)) return;
       seen.set(key, now);
-      if (now - lastAttempt < cooldown) return;
-      if (!(await connected())) {
-        if (!signal.aborted)
-          bb.log.warn("Skipped Dot call because the tunnel is not connected.");
-        return;
-      }
-      if (signal.aborted || Date.now() - lastAttempt < cooldown) return;
-      lastAttempt = Date.now();
-      if (!(await invite(titleOf(source), signal)) || signal.aborted) return;
-      if (!(await enabled()) || signal.aborted) return;
-      const open = await allowed.list(signal);
-      if (!open.some((row) => row.id === reply.threadId) || signal.aborted)
-        return;
-      const match = await completedReply(
-        bb.sdk.threads.events.list,
-        reply.threadId,
-        signal,
-        reply,
-      );
-      if (!match || signal.aborted) return;
-      if (!(await connected()) || signal.aborted) return;
-      current = reply;
-      try {
-        const status = await launch(signal);
-        if (status === "requested" || status === "active") return;
-        if (!round.aborted) bb.log.warn("Dot call skipped: " + status);
-      } catch {
-        if (!round.aborted) bb.log.warn("Could not start the Dot voice call.");
-      }
-      if (current === reply) current = undefined;
+      pending = pending
+        .then(() => show(reply, round))
+        .catch(() => {
+          if (!round.aborted) {
+            outcome = "invitation failed";
+            bb.log.warn("Could not show the incoming Dot call.");
+          }
+        });
     } catch {
       if (!round.aborted)
         bb.log.warn("Could not check the new reply for a Dot call.");
     }
   });
-  return { recent, reset };
+  return { recent, reset, settled: () => pending, status: () => outcome };
 }

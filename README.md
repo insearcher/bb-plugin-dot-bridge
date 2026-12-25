@@ -43,12 +43,13 @@ On the first configured start the plugin downloads OpenAI's open source [tunnel 
 
 Nothing is open at first.
 
-| Setting                 | Effect                                                                            |
-| ----------------------- | --------------------------------------------------------------------------------- |
-| **Only the list**       | Dot sees the threads you list                                                     |
-| **All except the list** | Dot sees your own top-level threads. Child, hidden and plugin threads stay closed |
-| **Let Dot send tasks**  | Dot can send a task to any thread open to it. Off by default                      |
-| **Connect to OpenAI**   | Turn it off to cut Dot off at once                                                |
+| Setting                                        | Effect                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Only the list**                              | Dot sees the threads you list                                                                                      |
+| **Personal top-level threads except the list** | Only personal top-level conversations. Child threads and plugin-created threads stay closed.                       |
+| **All visible threads except the list**        | Includes Project Folders, other plugin-created threads and child threads. Hidden and archived threads stay closed. |
+| **Let Dot send tasks**                         | Dot can send a task to any thread open to it. Off by default                                                       |
+| **Connect to OpenAI**                          | Turn it off to cut Dot off at once                                                                                 |
 
 After you turn task sending on or off, or update the plugin, press **Refresh tools** in the ChatGPT settings of the server. Until then Dot keeps the old list of tools.
 
@@ -64,7 +65,9 @@ After you turn task sending on or off, or update the plugin, press **Refresh too
 
 Turning the switch off closes a pending invitation and prevents future ones. If a conversation is already in progress, hang up in ChatGPT.
 
-The bridge shows at most one invitation per minute across all open threads. Replies inside that minute do not replace the first reply. Once you answer, the bridge remembers the reply for up to ten minutes, until another call, a change to access or connection settings, or a plugin restart. The bridge checks access again when Dot requests a report. It never pastes a reply into a chat or a URL.
+Each completed reply gets its own invitation. When several threads finish together, the windows appear one at a time. Once you answer, the bridge remembers the reply for up to ten minutes, until another accepted call, a change to access or connection settings, or a plugin restart. The bridge checks access again when Dot requests a report. It never pastes a reply into a chat or a URL.
+
+Run `bb dot-bridge check-invite` to preview the window. Neither button opens ChatGPT during this check. Run `bb dot-bridge status` for the last invitation outcome.
 
 This feature uses the packaged ChatGPT app on an unlocked Windows desktop. It opens `codex://dots` and uses Windows UI Automation to operate the call button. A ChatGPT update or a different interface language can change that button. If a call does not start, check `bb plugin logs dot-bridge` and run the button check again.
 
