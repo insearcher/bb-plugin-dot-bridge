@@ -61,7 +61,6 @@ $names = foreach ($label in ($start + $active)) {
 }
 $controls = [System.Windows.Automation.AndCondition]::new($buttons, [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$names))
 if (![DotWindow]::Unlocked()) { return 'locked' }
-$target = [IntPtr]::Zero
 [DotWindow]::Open()
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $initial = [DotWindow]::GetForegroundWindow()
@@ -69,30 +68,30 @@ while ($clock.ElapsedMilliseconds -lt 9000) {
   Start-Sleep -Milliseconds 200
   $front = [DotWindow]::GetForegroundWindow()
   if ($front -ne $initial -and ![DotWindow]::IsCodex($front)) { return 'focus-lost' }
-  $windows = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | ForEach-Object {
-    $hw = $_.MainWindowHandle
-    if ($hw -ne [IntPtr]::Zero -and [DotWindow]::IsCodex($hw) -and [DotWindow]::IsWindowVisible($hw) -and ![DotWindow]::IsIconic($hw)) { $hw }
-  })
-  if ($windows.Count -gt 1) { return 'ambiguous' }
-  if ($windows.Count -ne 1) { continue }
-  $window = $windows[0]
-  if ($target -ne [IntPtr]::Zero -and $window -ne $target) { return 'focus-lost' }
-  $target = $window
   try {
-    $root = $element::FromHandle($window)
+    $ids = @(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $found = @()
-    foreach ($control in $root.FindAll($scope, $controls)) {
-      if ($control.Current.IsOffscreen) { continue }
-      if ($control.Current.Name -in $active) { return 'active' }
-      if ($control.Current.Name -notin $start -or !$control.Current.IsEnabled) { continue }
-      $parent = $control
-      for ($i = 0; $parent -and $i -lt 30; $i++) {
-        $classes = $parent.Current.ClassName -split '\s+'
-        if ('shell-header-controls' -in $classes) {
-          $found += $control
-          break
+    $visible = $false
+    $windows = $element::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($root in $windows) {
+      if ($root.Current.ProcessId -notin $ids) { continue }
+      $hw = [IntPtr]$root.Current.NativeWindowHandle
+      if (![DotWindow]::IsCodex($hw) -or ![DotWindow]::IsWindowVisible($hw) -or [DotWindow]::IsIconic($hw)) { continue }
+      $visible = $true
+      foreach ($control in $root.FindAll($scope, $controls)) {
+        if ($control.Current.IsOffscreen) { continue }
+        if ($control.Current.Name -in $active) { return 'active' }
+        if ($control.Current.Name -notin $start -or !$control.Current.IsEnabled) { continue }
+        $parent = $control
+        for ($i = 0; $parent -and $i -lt 30; $i++) {
+          $classes = $parent.Current.ClassName -split '\s+'
+          if ('shell-header-controls' -in $classes) {
+            $found += $control
+            $target = $hw
+            break
+          }
+          $parent = $walker.GetParent($parent)
         }
-        $parent = $walker.GetParent($parent)
       }
     }
     if ($found.Count -eq 0) { continue }
@@ -110,7 +109,7 @@ while ($clock.ElapsedMilliseconds -lt 9000) {
   $toggle.Toggle()
   return 'requested'
 }
-if ($target -eq [IntPtr]::Zero) { return 'not-visible' }
+if (!$visible) { return 'not-visible' }
 return 'unavailable'
 `;
 
