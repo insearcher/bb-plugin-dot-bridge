@@ -52,9 +52,9 @@ After you turn task sending on or off, or update the plugin, press **Refresh too
 
 ## Sending a task
 
-Say "tell the producer to…" and Dot sends it at once. It asks only when the recipient is unclear. The same words do not go to the same thread twice within 10 minutes, so a dropped connection cannot double a task.
+Say "tell the producer to…" and Dot sends it at once. It asks only when the recipient is unclear. A working agent takes the task into its current work right away. To let it finish first, say "when it is done, tell the producer to…". The same words do not go to the same thread twice within 10 minutes, so a dropped connection cannot double a task.
 
-ChatGPT may show its own approval prompt before a tool that changes something. In ChatGPT, open **Settings → Plugins**, select the server and look at **Permission**. [OpenAI's help page](https://help.openai.com/articles/20001495) describes the options. It does not say which of them custom servers get.
+ChatGPT may show its own approval prompt before a tool that changes something. It did not in our calls. If it does in yours, open **Settings → Plugins** in ChatGPT, select the server and look at **Permission**. [OpenAI's help page](https://help.openai.com/articles/20001495) describes the options. It does not say which of them custom servers get.
 
 ## Risks
 

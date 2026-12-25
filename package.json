@@ -24,7 +24,7 @@
     "name": "Dot Bridge",
     "description": "Call ChatGPT Dot to hear what your agents are doing and hand them work by voice.",
     "branding": {
-      "icon": "Phone"
+      "icon": "Smartphone"
     },
     "server": "./server.ts"
   },

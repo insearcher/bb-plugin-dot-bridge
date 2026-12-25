@@ -322,8 +322,8 @@ function office(t, options = {}) {
     },
     ...options,
   });
-  const send = (text, thread = "producer") =>
-    call(h, "bb_task_send", { thread, text });
+  const send = (text, thread = "producer", other = {}) =>
+    call(h, "bb_task_send", { thread, text, ...other });
   return { h, sent, pushed, send };
 }
 
@@ -351,7 +351,7 @@ test("a task goes out in one step, word for word", async (t) => {
   const [{ threadId, mode, originPluginId, input }] = sent;
   assert.deepEqual(
     [threadId, mode, originPluginId],
-    ["thr_one", "queue-if-active", "dot-bridge"],
+    ["thr_one", "steer-if-active", "dot-bridge"],
   );
   assert.equal(input[0].text, preface + "Make subtitles for the video");
   assert.equal(pushed.length, 1);
@@ -389,13 +389,23 @@ test("an uncertain send is never repeated", async (t) => {
   assert.doesNotMatch(JSON.stringify(h.inspection.logEntries), /subtitles/);
 });
 
-test("a busy agent gets the task in its queue, a lost notification is reported", async (t) => {
+test("a task joins the current work unless the owner asks to wait", async (t) => {
+  const { sent, send } = office(t);
+  await send("One");
+  await send("Two", "producer", { when: "after_current_work" });
+  assert.deepEqual(
+    sent.map((x) => x.mode),
+    ["steer-if-active", "queue-if-active"],
+  );
+});
+
+test("a waiting task and a lost notification are reported", async (t) => {
   const { send } = office(t, {
     reply: () => ({ delivery: "queued", queuedMessage: { id: "q" } }),
     push: async () => ({ channels: [] }),
   });
   const { text } = await send("Make subtitles");
-  assert.match(text, /is queued/);
+  assert.match(text, /waits for the agent to finish/);
   assert.match(text, /did not reach the owner/);
 });
 

@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { Notice, type Desk } from "./desk.ts";
-import { maxTask, type Tasks } from "./tasks.ts";
+import { maxTask, moments, type Tasks } from "./tasks.ts";
 
 // `refused` is an answer the bridge chose to give, such as an unknown name.
 export type Call = {
@@ -142,12 +142,18 @@ export function mcp(
               "Thread title, part of it, or a thr_… id from an earlier answer.",
             ),
             text: z.string().min(1).max(maxTask).describe("Text of the task."),
+            when: z
+              .enum(moments)
+              .default("now")
+              .describe(
+                "now: a working agent takes the task into its current work. after_current_work: the task waits until the agent finishes. Use it only when the owner asks to wait.",
+              ),
           }),
           annotations: { ...annotations, readOnlyHint: false },
         },
         (args, ctx) =>
           answer("bb_task_send", ctx.mcpReq.signal, (s) =>
-            tasks.send(args.thread, args.text, s),
+            tasks.send(args.thread, args.text, args.when, s),
           ),
       );
       return server;

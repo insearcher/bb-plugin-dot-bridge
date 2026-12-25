@@ -3,6 +3,9 @@ import { Notice, titleOf, type Granted } from "./desk.ts";
 
 export const maxTask = 4000;
 const repeat = 10 * 60_000;
+// "now" joins the work in progress, like a message typed by the owner.
+export const moments = ["now", "after_current_work"] as const;
+type When = (typeof moments)[number];
 
 // Dot also reads mail and the web, so a task may carry someone else's words.
 export const preface =
@@ -17,7 +20,12 @@ export function tasks(
   const attempts = new Map<string, number>();
   return {
     enabled,
-    async send(name: string | undefined, task: string, signal: AbortSignal) {
+    async send(
+      name: string | undefined,
+      task: string,
+      when: When,
+      signal: AbortSignal,
+    ) {
       const text = task.trim();
       if (!text) throw new Notice("The task is empty.");
       const t = await allowed.find(name, signal);
@@ -38,7 +46,8 @@ export function tasks(
       try {
         const sent = await bb.sdk.threads.send({
           threadId: t.id,
-          mode: "queue-if-active",
+          // Both modes start a turn when the agent is idle.
+          mode: when === "now" ? "steer-if-active" : "queue-if-active",
           originPluginId: bb.pluginId,
           input: [{ type: "text", mentions: [], text: preface + text }],
         });
@@ -53,7 +62,7 @@ export function tasks(
       const notified = await notify(t.id, titleOf(t));
       return (
         (queued
-          ? "The agent is busy, so the task is queued in "
+          ? "The task waits for the agent to finish its current work in "
           : "The task was sent to ") +
         titleOf(t) +
         "." +

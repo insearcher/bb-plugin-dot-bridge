@@ -31,7 +31,7 @@ An early version read every task back and waited for a yes. On a walk that was t
 
 BB can accept a message and still return an error, and a client may retry on its own. The plugin therefore remembers each attempt before it is made and refuses the same text for the same thread for 10 minutes. After an unclear result, Dot is told to have you check the thread. The memory is lost when the plugin restarts.
 
-A busy agent gets the task in its queue.
+By default a task joins the running turn (`steer-if-active` in the BB SDK), like a message you type to a working agent. With `after_current_work` it waits in the thread's queue (`queue-if-active`). In both cases an idle agent starts at once.
 
 ## The tunnel client
 

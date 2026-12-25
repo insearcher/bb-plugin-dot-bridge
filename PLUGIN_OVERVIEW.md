@@ -4,7 +4,7 @@ Take a walk, call Dot in ChatGPT and ask what your agents are up to. It works wi
 
 - **An overview.** How many agents are working and which threads wait for you.
 - **Reports.** Dot retells the last finished report of a thread. Ask for details and it goes deeper.
-- **Tasks by voice.** Say "tell the producer to…" and Dot sends it at once. A busy agent gets it in its queue, and BB notifies you about every task.
+- **Tasks by voice.** Say "tell the producer to…" and Dot sends it at once. A busy agent takes it into its current work, or after it if you ask. BB notifies you about every task.
 - **A way to check.** Every answer has a four-digit code. Compare it with `bb dot-bridge status` to know that Dot did not make it up.
 
 ## What stays under your control
