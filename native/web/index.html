@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BB Voice</title>
+    <link rel="stylesheet" href="phone.css" />
+    <script type="module" src="phone.js"></script>
+  </head>
+  <body data-phase="ring">
+    <header>
+      <span class="light"></span>
+      <strong>BB VOICE</strong>
+      <span id="badge">GPT-Live</span>
+      <time id="clock" hidden>00:00</time>
+      <button id="close" aria-label="Закрыть" title="Закрыть">
+        <svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19" /></svg>
+      </button>
+    </header>
+    <main>
+      <div id="orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div id="label">Входящий вызов по треду</div>
+      <h1 id="topic">BB Voice</h1>
+      <small id="ref"></small>
+    </main>
+    <section
+      id="chat"
+      aria-label="Текущий разговор"
+      role="log"
+      aria-live="polite"
+      hidden
+    ></section>
+    <form id="form" hidden>
+      <label for="draft">Поручение в этот тред</label>
+      <textarea
+        id="draft"
+        rows="3"
+        maxlength="4000"
+        placeholder="Напиши или продиктуй задачу"
+      ></textarea>
+      <div>
+        <button id="cancel" type="button">Отмена</button
+        ><button type="submit" id="send">Отправить</button>
+      </div>
+    </form>
+    <div id="status" role="status">Подготовка связи…</div>
+    <footer>
+      <button id="mic" aria-pressed="false" hidden>
+        <span>
+          <svg viewBox="0 0 24 24">
+            <rect x="9" y="2" width="6" height="13" rx="3" />
+            <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6" />
+            <path id="slash" d="M3 3l18 18" />
+          </svg> </span
+        ><b>Выкл. микр.</b>
+      </button>
+      <button id="end">
+        <span>
+          <svg viewBox="0 0 24 24" class="solid">
+            <path
+              d="M1 12c4.8-6 17.2-6 22 0 .7.9.4 1.7-.5 2.4l-3 2c-.7.4-1.6.1-1.9-.6l-1.2-2.9a15.4 15.4 0 0 0-8.8 0l-1.2 2.9c-.3.7-1.2 1-1.9.6l-3-2C.6 13.7.3 12.9 1 12Z"
+            />
+          </svg> </span
+        ><b>Отклонить</b>
+      </button>
+      <button id="answer" disabled>
+        <span>
+          <svg viewBox="0 0 24 24" class="solid">
+            <path
+              d="M5 2h3c.8 0 1.4.5 1.6 1.3l.9 4.1c.2.7 0 1.3-.5 1.8l-1.9 1.7a15.2 15.2 0 0 0 5 5l1.7-1.9c.5-.5 1.1-.7 1.8-.5l4.1.9c.8.2 1.3.8 1.3 1.6v3c0 1.2-1 2.1-2.2 2C10.7 20.3 3.7 13.3 2 4.2 1.9 3 2.8 2 4 2z"
+            />
+          </svg> </span
+        ><b>Ответить</b>
+      </button>
+      <button id="task" hidden>
+        <span>
+          <svg viewBox="0 0 24 24">
+            <path d="m3 4 18 8-18 8 3-8-3-8ZM6 12h15" />
+          </svg> </span
+        ><b>В тред</b>
+      </button>
+    </footer>
+    <audio id="audio" autoplay></audio>
+  </body>
+</html>

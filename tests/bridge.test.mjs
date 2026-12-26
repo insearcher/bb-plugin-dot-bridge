@@ -4,22 +4,30 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { createHash } from "node:crypto";
 import {
   access,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { deflateRawSync } from "node:zlib";
-import plugin from "../server.ts";
+import plugin, { registerBridge } from "../server.ts";
 import { ago, validThreads, maxReport } from "../lib/desk.ts";
 import { clientPath, ensureClient, unzip } from "../lib/client.ts";
 import { preface } from "../lib/tasks.ts";
 import { lastReport } from "../lib/last-report.ts";
+import { tunnelState } from "../lib/tunnel.ts";
+import { callMessage } from "../lib/desktop-call.ts";
+
+const windows = process.platform === "win32";
 
 const now = Date.now();
 const row = (id, title, other = {}) => ({
@@ -109,7 +117,6 @@ function setup(
       threads: {
         // Returns more than asked for. The plugin must filter by itself.
         list: async () => [producer, other, secret],
-        listRunning: async () => [{ id: "a" }, { id: "b" }, { id: "c" }],
         events: { list: reader(events) },
         ...sdk,
       },
@@ -144,6 +151,558 @@ async function call(h, name, args = {}) {
   return { error: !!result.isError, text: result.content[0].text };
 }
 
+function voiceHost(t, options = {}) {
+  const events = [
+    started(1, 1),
+    message(2, 1, "First reply"),
+    ended(3, 1, "completed", Date.now()),
+  ];
+  const launches = [];
+  const invitations = [];
+  const notices = [];
+  const reads = [];
+  const sent = [];
+  const rows = [producer, other, secret];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "dot-bridge",
+    settings: {
+      apiKey: "sk-test",
+      tunnelId: "tunnel_test",
+      threads: "thr_one thr_two",
+      ...options.settings,
+    },
+    sdk: {
+      threads: {
+        list: async (request) => {
+          reads.push(request.threadIds);
+          return rows;
+        },
+        events: { list: reader(events) },
+        send: async (request) => {
+          sent.push(request.threadId);
+          return { delivery: "sent" };
+        },
+      },
+      plugins: { callRpc: async () => ({ channels: ["desktop"] }) },
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  const voice = registerBridge(bb, {
+    tunnelState: async () => options.state ?? "connected to OpenAI",
+    liveWindow: options.liveWindow,
+    incomingCall: async (title, signal) => {
+      invitations.push(title);
+      return options.invite ? options.invite(signal) : true;
+    },
+    desktopCall: async (dial, signal, reply, title) => {
+      launches.push(dial);
+      if (dial && reply) notices.push(callMessage(reply, title));
+      if (options.launch) return options.launch(signal);
+      return dial ? "requested" : "ready";
+    },
+  });
+  async function emit(thread = producer, lastAssistantText = "First reply") {
+    const { errors } = await harness.behavior.emitThreadEvent("thread.idle", {
+      thread,
+      lastAssistantText,
+    });
+    assert.deepEqual(errors, []);
+  }
+  async function idle(...args) {
+    await emit(...args);
+    await voice.settled();
+  }
+  return {
+    harness,
+    events,
+    rows,
+    launches,
+    invitations,
+    idle,
+    emit,
+    voice,
+    notices,
+    reads,
+    sent,
+  };
+}
+
+test("the separate client is opt-in and does not change Dot by default", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true, liveApiKey: "sk-live-only" },
+    liveWindow: async () => assert.fail("unexpected separate window"),
+  });
+  await h.idle();
+  assert.deepEqual(h.launches, [true]);
+  const result = await h.harness.behavior.runCli(["status"]);
+  assert.match(result.stdout, /Voice client: ChatGPT Dot/);
+  assert.doesNotMatch(result.stdout, /sk-live-only/);
+});
+
+test(
+  "BB Voice works without a tunnel and rechecks the exact reply for pickup and tasks",
+  { skip: !windows },
+  async (t) => {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        standaloneVoice: true,
+        liveApiKey: "sk-live-only",
+        apiKey: "",
+        tunnelId: "",
+        tunnel: false,
+        sending: true,
+      },
+      state: "not running",
+      liveWindow: async (options, signal) => {
+        assert.equal(options.key, "sk-live-only");
+        assert.equal(options.threadId, producer.id);
+        assert.equal(options.title, producer.title);
+        h.events.push(
+          started(4, 2),
+          message(5, 2, "Later reply"),
+          ended(6, 2, "completed", Date.now()),
+        );
+        const context = await options.accept(signal);
+        assert.deepEqual(context, {
+          topic: producer.title,
+          report: "First reply",
+          sending: true,
+        });
+        assert.equal(await options.send("Clarify", signal), true);
+        h.rows.shift();
+        assert.equal(await options.accept(signal), undefined);
+        assert.equal(await options.send("Should not go", signal), false);
+        return "call ended";
+      },
+    });
+    await h.idle();
+    assert.equal(h.voice.status(), "call ended");
+    assert.deepEqual(h.sent, [producer.id]);
+    assert.deepEqual(h.invitations, []);
+    assert.deepEqual(h.launches, []);
+    assert.equal(h.voice.recent(), undefined);
+    const result = await h.harness.behavior.runCli(["status"]);
+    assert.match(result.stdout, /Voice client: BB Voice/);
+    assert.doesNotMatch(result.stdout, /sk-live-only/);
+  },
+);
+
+test(
+  "BB Voice does not reuse the tunnel secret or silently switch back to Dot",
+  { skip: !windows },
+  async (t) => {
+    let shown = 0;
+    const h = voiceHost(t, {
+      settings: { callOnReply: true, standaloneVoice: true },
+      liveWindow: async (options, signal) => {
+        shown++;
+        assert.ok(!options.key);
+        assert.equal(await options.accept(signal), undefined);
+        return "missing";
+      },
+    });
+    await h.idle();
+    assert.equal(shown, 1);
+    assert.deepEqual(h.launches, []);
+    assert.match(
+      (await h.harness.behavior.runCli(["status"])).stdout,
+      /GPT-Live key: missing/,
+    );
+  },
+);
+
+test(
+  "switching the voice provider cancels the independent window",
+  { skip: !windows },
+  async (t) => {
+    const opened = Promise.withResolvers();
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        standaloneVoice: true,
+        liveApiKey: "sk-live",
+      },
+      liveWindow: async (options, signal) => {
+        opened.resolve(signal);
+        await once(signal, "abort");
+        return "dismissed";
+      },
+    });
+    const wait = h.idle();
+    const signal = await opened.promise;
+    await h.harness.behavior.setSettings({ standaloneVoice: false });
+    await wait;
+    assert.equal(signal.aborted, true);
+    assert.equal(h.voice.status(), "waiting for a reply");
+  },
+);
+
+test("all visible threads can ring on completion, including project folders and children", async (t) => {
+  for (const fields of [
+    { originPluginId: "project-folders" },
+    {
+      originPluginId: "graph-studio",
+      parentThreadId: "thr_parent",
+      lifecycleOwnerThreadId: "thr_manager",
+    },
+    { originPluginId: "some-plugin" },
+    { parentThreadId: "thr_parent" },
+  ]) {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        access: "all-visible-except-listed",
+        threads: "",
+      },
+    });
+    h.rows[0] = { ...producer, ...fields };
+    await h.idle(h.rows[0], null);
+    assert.deepEqual(h.invitations, [producer.title]);
+    assert.deepEqual(h.launches, [true]);
+    assert.match((await call(h.harness, "bb_report")).text, /First reply/);
+    assert.match(
+      (await call(h.harness, "bb_report", { thread: producer.id })).text,
+      /First reply/,
+    );
+  }
+});
+
+test("all visible keeps exclusions, hidden, deleted and archived threads closed", async (t) => {
+  for (const [fields, threads] of [
+    [{ visibility: "hidden" }, ""],
+    [{ deletedAt: Date.now() }, ""],
+    [{ archivedAt: Date.now() }, ""],
+    [{}, producer.id],
+  ]) {
+    const h = voiceHost(t, {
+      settings: {
+        callOnReply: true,
+        access: "all-visible-except-listed",
+        threads,
+      },
+    });
+    h.rows[0] = { ...producer, originPluginId: "project-folders", ...fields };
+    await h.idle(h.rows[0]);
+    assert.deepEqual(h.invitations, []);
+    assert.equal(
+      (await call(h.harness, "bb_report", { thread: producer.id })).error,
+      true,
+    );
+  }
+});
+
+test("nearby completions get separate windows, with duplicate events suppressed", async (t) => {
+  const waiting = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => {
+      if (h.invitations.length === 1) {
+        waiting.resolve();
+        return answer.promise;
+      }
+      return true;
+    },
+  });
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: other.id })));
+  await h.emit();
+  await waiting.promise;
+  await h.emit(other);
+  await h.emit(other);
+  assert.deepEqual(h.invitations, [producer.title]);
+  answer.resolve(false);
+  await h.voice.settled();
+  assert.deepEqual(h.invitations, [producer.title, other.title]);
+  assert.deepEqual(h.launches, [true]);
+  assert.match((await call(h.harness, "bb_report")).text, /Editor/);
+});
+
+test(
+  "the test invitation never starts a voice call",
+  { skip: !windows },
+  async (t) => {
+    const h = voiceHost(t);
+    const preview = await h.harness.behavior.runCli(["check-invite"]);
+    assert.equal(preview.exitCode, 0);
+    assert.equal(h.invitations.length, 1);
+    assert.deepEqual(h.launches, []);
+  },
+);
+
+test("voice calls require opt-in and a connected tunnel, the CLI only inspects the button", async (t) => {
+  const h = voiceHost(t);
+  await h.idle();
+  assert.deepEqual(h.invitations, []);
+  assert.deepEqual(h.launches, []);
+  const check = await h.harness.behavior.runCli(["check-call"]);
+  assert.equal(check.exitCode, 0);
+  assert.match(check.stdout, /ready/);
+  assert.deepEqual(h.launches, [false]);
+  for (const options of [
+    { settings: { tunnel: false } },
+    { settings: { apiKey: "" } },
+    { state: "connecting" },
+  ]) {
+    const x = voiceHost(t, {
+      ...options,
+      settings: { callOnReply: true, ...options.settings },
+    });
+    await x.idle();
+    assert.deepEqual(x.invitations, []);
+    assert.deepEqual(x.launches, []);
+  }
+});
+
+test("the BB footer switch shares the plugin setting and cancels an unanswered call", async (t) => {
+  const waiting = Promise.withResolvers();
+  const h = voiceHost(t, {
+    invite: async (signal) => {
+      waiting.resolve(signal);
+      await once(signal, "abort");
+      return true;
+    },
+  });
+  const ui = h.harness.behavior;
+  assert.equal(await ui.callRpc("getCalls", null), false);
+  assert.equal(await ui.callRpc("setCalls", true), true);
+  assert.match((await ui.runCli(["status"])).stdout, /Incoming Dot calls: on/);
+  const event = h.idle();
+  const signal = await waiting.promise;
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+  assert.equal(await ui.callRpc("setCalls", false), false);
+  await event;
+  assert.equal(signal.aborted, true);
+  await h.idle();
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  await ui.setSettings({ callOnReply: true });
+  assert.equal(await ui.callRpc("getCalls", null), true);
+});
+
+test("declining or closing the popup never opens Dot or selects a report", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => false,
+  });
+  await h.idle();
+  await h.idle();
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, []);
+  assert.deepEqual(h.notices, []);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
+test("the call notice identifies the completed thread and every read stays on its exact answer", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true, sending: true } });
+  await h.idle();
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /Producer.*thr_one#3.*bb_report/);
+  assert.doesNotMatch(h.notices[0], /First reply|Editor|Finance|PRIVATE/);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "Later reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  for (const [tool, params] of [
+    ["bb_overview", {}],
+    ["bb_report", {}],
+    ["bb_thread", {}],
+    ["bb_report", { thread: "thr_one" }],
+    ["bb_thread", { thread: "thr_two" }],
+  ]) {
+    const result = await call(h.harness, tool, params);
+    assert.equal(result.error, false);
+    assert.match(result.text, /Producer.*thr_one.*First reply/s);
+    assert.doesNotMatch(
+      result.text,
+      /Later reply|Editor|Finance|PRIVATE|Agents working|Threads open to Dot|Listing/,
+    );
+  }
+  const refused = await call(h.harness, "bb_task_send", {
+    thread: other.id,
+    text: "Other task",
+  });
+  assert.equal(refused.error, true);
+  assert.deepEqual(h.sent, []);
+  assert.equal(
+    (await call(h.harness, "bb_task_send", { text: "Continue" })).error,
+    false,
+  );
+  assert.deepEqual(h.sent, [producer.id]);
+  assert.ok(
+    h.reads.every((ids) => ids?.length === 1 && ids[0] === producer.id),
+  );
+  const status = await h.harness.behavior.runCli(["status"]);
+  assert.match(status.stdout, /Call thread: thr_one/);
+  assert.doesNotMatch(
+    status.stdout,
+    /Editor|First reply|threads except the list,|Open to Dot/,
+  );
+});
+
+test("an untitled thread uses the BB label only in its local window", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => "requested-without-message",
+  });
+  h.rows[0] = { ...producer, title: null };
+  await h.idle();
+  assert.deepEqual(h.invitations, ["PRIVATE fallback"]);
+  assert.doesNotMatch(h.notices[0], /PRIVATE|First reply/);
+  const report = await call(h.harness, "bb_overview");
+  assert.match(report.text, /thr_one.*First reply/s);
+  assert.doesNotMatch(report.text, /PRIVATE|Editor/);
+});
+
+test("another invitation cannot retarget an ongoing voice call", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => (h.launches.length === 1 ? "requested" : "active"),
+  });
+  await h.idle();
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: other.id })));
+  await h.idle(other);
+  const report = await call(h.harness, "bb_report");
+  assert.match(report.text, /Producer.*First reply/s);
+  assert.doesNotMatch(report.text, /Editor/);
+});
+
+test("answering rechecks thread access, exact reply and tunnel state", async (t) => {
+  for (const change of ["access", "history", "tunnel"]) {
+    const options = {
+      settings: { callOnReply: true },
+      invite: async () => {
+        if (change === "access") h.rows.shift();
+        if (change === "history") h.events.splice(0);
+        if (change === "tunnel") options.state = "not running";
+        return true;
+      },
+    };
+    const h = voiceHost(t, options);
+    await h.idle();
+    assert.deepEqual(h.invitations, [producer.title]);
+    assert.deepEqual(h.launches, []);
+  }
+});
+
+test("a call pins the specific reply across other turns and checks current thread access", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    invite: async () => h.invitations.length === 1,
+  });
+  await Promise.all([h.idle(), h.idle()]);
+  assert.deepEqual(h.invitations, [producer.title]);
+  assert.deepEqual(h.launches, [true]);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "Later reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  await h.idle(producer, "Later reply");
+  assert.deepEqual(h.invitations, [producer.title, producer.title]);
+  assert.deepEqual(h.launches, [true]);
+  const pinned = await call(h.harness, "bb_report");
+  assert.match(pinned.text, /First reply/);
+  assert.doesNotMatch(pinned.text, /Later reply/);
+  assert.match(
+    (await call(h.harness, "bb_report", { thread: "thr_one" })).text,
+    /First reply/,
+  );
+  h.rows.shift();
+  const closed = await call(h.harness, "bb_report");
+  assert.equal(closed.error, true);
+  assert.doesNotMatch(closed.text, /First reply|Later reply/);
+  assert.doesNotMatch(
+    JSON.stringify(h.harness.inspection.logEntries),
+    /First reply|Later reply/,
+  );
+});
+
+test("rewritten history cannot substitute another reply for a call", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await h.idle();
+  h.events.splice(
+    0,
+    3,
+    started(1, 2),
+    message(2, 2, "Replacement"),
+    ended(3, 2, "completed", Date.now()),
+  );
+  const result = await call(h.harness, "bb_report");
+  assert.equal(result.error, true);
+  assert.doesNotMatch(result.text, /Replacement/);
+});
+
+test("the call reference expires and later replies can request new calls", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  await h.idle();
+  t.mock.timers.tick(600_001);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+  h.events.push(
+    started(4, 2),
+    message(5, 2, "New reply"),
+    ended(6, 2, "completed", Date.now()),
+  );
+  await h.idle(producer, "New reply");
+  assert.deepEqual(h.launches, [true, true]);
+  assert.match((await call(h.harness, "bb_report")).text, /New reply/);
+});
+
+test("no call for closed, silent, interrupted, old or nested replies", async (t) => {
+  const h = voiceHost(t, { settings: { callOnReply: true } });
+  h.events.push(...h.events.map((e) => ({ ...e, threadId: secret.id })));
+  await h.idle(secret);
+  h.events.push(started(4, 2), ended(5, 2, "completed", Date.now()));
+  await h.idle(producer, null);
+  h.events.push(
+    started(6, 3),
+    message(7, 3, "Nested", "tool"),
+    ended(8, 3, "completed", Date.now()),
+  );
+  await h.idle();
+  h.events.push(
+    started(9, 4),
+    message(10, 4, "Stopped"),
+    ended(11, 4, "interrupted", Date.now()),
+  );
+  await h.idle();
+  h.events.push(started(12, 5), message(13, 5, "Old"), ended(14, 5));
+  await h.idle();
+  assert.deepEqual(h.launches, []);
+});
+
+test("disabling calls cancels a pending launch and drops the reply reference", async (t) => {
+  const started = Promise.withResolvers();
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async (signal) => {
+      started.resolve(signal);
+      await once(signal, "abort");
+      return "unavailable";
+    },
+  });
+  const pending = h.idle();
+  const signal = await started.promise;
+  await h.harness.behavior.setSettings({ callOnReply: false });
+  await pending;
+  assert.equal(signal.aborted, true);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
+test("a failed launch does not choose a thread for the next report", async (t) => {
+  const h = voiceHost(t, {
+    settings: { callOnReply: true },
+    launch: async () => "unavailable",
+  });
+  await h.idle();
+  assert.deepEqual(h.launches, [true]);
+  assert.equal((await call(h.harness, "bb_report")).error, true);
+});
+
 test("a 2025 client connects and sees only the read-only tools", async (t) => {
   const h = setup(t);
   const { result } = await rpc(h, "initialize", {
@@ -171,10 +730,10 @@ test("every route requires the plugin token, streams are refused", async (t) => 
   assert.equal((await h.behavior.fetchHttp("GET", "/mcp")).status, 405);
 });
 
-test("the overview counts agents and names only opened threads", async (t) => {
+test("the overview outside incoming calls lists allowed threads without totals", async (t) => {
   const { text, error } = await call(setup(t), "bb_overview");
   assert.equal(error, false);
-  assert.match(text, /right now: 3\./);
+  assert.doesNotMatch(text, /Agents working|Threads open to Dot|Listing/);
   assert.match(text, /Producer — idle/);
   assert.doesNotMatch(text, /Editor|Finance|PRIVATE/);
   assert.match(text, /Check code: \d{4}$/);
@@ -277,7 +836,7 @@ test("all threads means the owner's own conversations, minus the list", async (t
     list: paged([...foreign, ...many, other, producer, secret]),
   });
   const { text } = await call(h, "bb_overview");
-  assert.match(text, /Threads open to Dot: 232\. Listing 15/);
+  assert.doesNotMatch(text, /Threads open to Dot|Listing 15/);
   const lines = text.split("\n").filter((l) => l.startsWith("- "));
   assert.equal(lines.length, 15);
   assert.match(lines[0], /Editor — waiting for the owner/);
@@ -501,16 +1060,22 @@ async function tunnelHost(t, script, settings = {}) {
   plugin(h.bb);
   const folder = h.bb.storage.experimental_directory();
   await mkdir(dirname(clientPath(folder)), { recursive: true });
-  await writeFile(clientPath(folder), "#!/bin/sh\n" + script, { mode: 0o700 });
+  if (windows) await copyFile(process.execPath, clientPath(folder));
+  else await symlink(process.execPath, clientPath(folder));
+  await writeFile(join(folder, "run"), script);
   const file = (name) => readFile(join(folder, name), "utf8");
   return { ...h, folder, file };
 }
-const waiting =
-  'printf "%s\\n" "$@" > args\nenv > env\n' +
-  'echo \'{"level":"INFO","msg":"quiet"}\'\n' +
-  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
-  'echo \'{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}\'\n' +
-  "echo $$ > pid\nexec sleep 60\n";
+const waiting = `
+  const { writeFileSync } = require("node:fs");
+  writeFileSync("args", process.argv.slice(2).join("\\n"));
+  writeFileSync("env", Object.entries(process.env).map(pair => pair.join("=")).join("\\n"));
+  console.log('{"level":"INFO","msg":"quiet"}');
+  for (let i = 0; i < 2; i++)
+    console.log('{"level":"ERROR","msg":"rejected","error":"key sk-private for tunnel_private"}');
+  writeFileSync("pid", String(process.pid));
+  setTimeout(() => {}, 60000);
+`;
 
 test("the client gets its secrets outside the command line and stops with the plugin", async (t) => {
   process.env.DOT_BRIDGE_LEAK = "1";
@@ -524,9 +1089,22 @@ test("the client gets its secrets outside the command line and stops with the pl
     /--mcp\.server-url=http:\/\/127\.0\.0\.1:\d+\/api\/v1\/plugins\/dot-bridge\/http\/mcp/,
   );
   assert.doesNotMatch(args, /sk-private|tunnel_private|PLUGIN-TOKEN/);
-  assert.equal(await file("plugin-token"), "PLUGIN-TOKEN");
-  assert.equal((await stat(join(folder, "plugin-token"))).mode & 0o777, 0o600);
   const env = await file("env");
+  if (windows) {
+    assert.match(args, /--health\.listen-addr=127\.0\.0\.1:0/);
+    assert.ok(args.includes("--health.url-file=" + join(folder, "health.url")));
+    assert.equal(args.match(/env:BB_PLUGIN_TOKEN/g).length, 2);
+    assert.match(env, /BB_PLUGIN_TOKEN=PLUGIN-TOKEN/);
+    await assert.rejects(file("plugin-token"), { code: "ENOENT" });
+    await writeFile(join(folder, "health.url"), "http://127.0.0.1:12345");
+  } else {
+    assert.equal(await file("plugin-token"), "PLUGIN-TOKEN");
+    assert.equal(
+      (await stat(join(folder, "plugin-token"))).mode & 0o777,
+      0o600,
+    );
+    assert.match(args, /--health\.unix-socket=/);
+  }
   assert.match(env, /CONTROL_PLANE_API_KEY=sk-private/);
   assert.match(env, /CONTROL_PLANE_TUNNEL_ID=tunnel_private/);
   assert.doesNotMatch(env, /DOT_BRIDGE_LEAK/);
@@ -540,6 +1118,30 @@ test("the client gets its secrets outside the command line and stops with the pl
   service.controller.abort();
   await service.done;
   assert.ok(!alive(pid));
+  if (windows) await assert.rejects(file("health.url"), { code: "ENOENT" });
+});
+
+test("status uses only the local client health endpoint", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "dot-bridge-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  let ready = "ready";
+  const server = createServer((req, res) => {
+    res.end(req.url === "/readyz" ? ready : JSON.stringify({ status: "ok" }));
+  });
+  if (windows) server.listen(0, "127.0.0.1");
+  else server.listen(join(folder, "health.sock"));
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  if (windows) {
+    const file = join(folder, "health.url");
+    const port = server.address().port;
+    await writeFile(file, "http://example.org@127.0.0.1:" + port);
+    assert.equal(await tunnelState(folder), "not running");
+    await writeFile(file, "http://127.0.0.1:" + port + "\n");
+  }
+  assert.equal(await tunnelState(folder), "connected to OpenAI");
+  ready = "probe failed";
+  assert.equal(await tunnelState(folder), "cannot reach this plugin");
 });
 
 test("the switch stops and starts the client, a new key restarts it", async (t) => {
@@ -566,7 +1168,7 @@ test("the switch stops and starts the client, a new key restarts it", async (t) 
 });
 
 test("a crash fails the service, missing settings ask for configuration", async (t) => {
-  const crashed = await tunnelHost(t, "exit 3\n");
+  const crashed = await tunnelHost(t, "process.exit(3)");
   await assert.rejects(
     crashed.harness.behavior.runService("tunnel").done,
     /exited: 3/,
@@ -618,7 +1220,7 @@ test("the client is downloaded once, checked and made executable", async (t) => 
   t.after(() => rm(folder, { recursive: true, force: true }));
   const zip = archive([
     ["LICENSE", "text", 0],
-    ["tunnel-client-runtime", "#!/bin/sh\n".repeat(50), 8],
+    [basename(clientPath(folder)), "#!/bin/sh\n".repeat(50), 8],
   ]);
   let reply = () => new Response(zip);
   const fetched = t.mock.method(globalThis, "fetch", async () => reply());
@@ -642,7 +1244,7 @@ test("the client is downloaded once, checked and made executable", async (t) => 
   const path = await ensureClient(folder, { url, sha256 }, signal);
   assert.equal(path, clientPath(folder));
   assert.equal(await readFile(path, "utf8"), "#!/bin/sh\n".repeat(50));
-  assert.equal((await stat(path)).mode & 0o777, 0o700);
+  if (!windows) assert.equal((await stat(path)).mode & 0o777, 0o700);
   await assert.rejects(access(join(folder, "client-0.0.1")));
   const before = fetched.mock.callCount();
   await ensureClient(folder, { url, sha256 }, signal);

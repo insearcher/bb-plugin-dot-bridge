@@ -26,7 +26,8 @@
     "branding": {
       "icon": "Smartphone"
     },
-    "server": "./server.ts"
+    "server": "./server.ts",
+    "app": "./app.ts"
   },
   "bbMarketplace": {
     "category": "agents-and-providers",
@@ -39,7 +40,8 @@
   },
   "scripts": {
     "build": "bb plugin build .",
-    "check": "prettier --check \"*.{ts,json,md}\" lib tests docs && tsc",
+    "build:voice": "dotnet publish native/VoiceWindow.csproj -c Release -o bin/voice",
+    "check": "prettier --check \"*.{ts,json,md}\" lib tests docs native/web && tsc",
     "test": "node --import tsx --test tests/*.test.mjs"
   },
   "dependencies": {
@@ -55,6 +57,7 @@
     "cron-parser": "^5.12.0",
     "hono": "^4.13.28",
     "prettier": "^3.10.2",
+    "react": "^19.3.1",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }

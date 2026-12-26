@@ -14,6 +14,7 @@ import { inflateRaw } from "node:zlib";
 const inflate = promisify(inflateRaw);
 const version = "0.0.23";
 const binary = "tunnel-client-runtime";
+const executable = process.platform === "win32" ? binary + ".exe" : binary;
 const prefix = "client-";
 const timeout = 120_000;
 
@@ -40,12 +41,20 @@ const builds: Record<string, Build> = {
     "linux-amd64",
     "0283587a666e73943e6c1ecfc650e8b63eafa57aa1bd5a87aa6623d531bc8cbd",
   ),
+  "win32-x64": build(
+    "windows-amd64",
+    "8e3ec48552c29c9c5fe030c6217afbbf0c92550821ff56b06e1aa89157e983ad",
+  ),
+  "win32-arm64": build(
+    "windows-arm64",
+    "1450571909ff50bba41d99d0039a580d97ff4d0d54732337226455daaa307469",
+  ),
 };
 export const supported = (): Build | undefined =>
   builds[process.platform + "-" + process.arch];
 
 export const clientPath = (folder: string) =>
-  join(folder, prefix + version, binary);
+  join(folder, prefix + version, executable);
 
 // Node has no zip reader. The archive is read only after its checksum matches.
 export async function unzip(zip: Buffer, name: string) {
@@ -96,7 +105,7 @@ export async function ensureClient(
   const zip = Buffer.from(await response.arrayBuffer());
   if (createHash("sha256").update(zip).digest("hex") !== sha256)
     throw new Error("The tunnel client has a wrong checksum");
-  const body = await unzip(zip, binary);
+  const body = await unzip(zip, executable);
   const target = join(folder, prefix + version);
   await mkdir(target, { recursive: true, mode: 0o700 });
   // The final name appears only when the file is complete.

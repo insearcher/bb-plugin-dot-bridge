@@ -1,5 +1,7 @@
 node_modules/
 dist/
+bin/
+native/obj/
 .env
 .env.*
 *.log

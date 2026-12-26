@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { request, type RequestOptions } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const socket = (folder: string) => join(folder, "health.sock");
+const windows = process.platform === "win32";
+const healthFile = (folder: string) => join(folder, "health.url");
 
 // Log lines of the client may carry the tunnel id or a rejected key.
 export const redact = (text: string) =>
@@ -37,11 +39,13 @@ export async function runTunnel(
   warn: (text: string) => void,
   signal: AbortSignal,
 ) {
-  // Other users can read a command line, so both secrets stay out of it.
   const tokenFile = join(folder, "plugin-token");
-  await writeFile(tokenFile, token, { mode: 0o600 });
+  if (windows) await rm(healthFile(folder), { force: true });
+  else await writeFile(tokenFile, token, { mode: 0o600 });
   signal.throwIfAborted();
-  const header = "x-bb-plugin-token: file:" + tokenFile;
+  const header =
+    "x-bb-plugin-token: " +
+    (windows ? "env:BB_PLUGIN_TOKEN" : "file:" + tokenFile);
   const child = spawn(
     client,
     [
@@ -50,16 +54,22 @@ export async function runTunnel(
       "--mcp.extra-headers=" + header,
       "--mcp.discovery-extra-headers=" + header,
       "--mcp.oauth-discovery=disabled",
-      "--health.unix-socket=" + socket(folder),
+      ...(windows
+        ? [
+            "--health.listen-addr=127.0.0.1:0",
+            "--health.url-file=" + healthFile(folder),
+          ]
+        : ["--health.unix-socket=" + socket(folder)]),
       "--log.level=warn",
       "--log.format=json",
     ],
     {
       cwd: folder,
-      // Nothing else from the BB environment is passed on.
+      windowsHide: true,
       env: {
-        HOME: folder,
-        PATH: "/usr/bin:/bin",
+        ...(windows
+          ? { SystemRoot: process.env.SystemRoot, BB_PLUGIN_TOKEN: token }
+          : { HOME: folder, PATH: "/usr/bin:/bin" }),
         CONTROL_PLANE_API_KEY: apiKey,
         CONTROL_PLANE_TUNNEL_ID: tunnelId,
       },
@@ -89,12 +99,22 @@ export async function runTunnel(
   } finally {
     clearTimeout(force);
     signal.removeEventListener("abort", stop);
+    if (windows) await rm(healthFile(folder), { force: true });
   }
 }
 
-function health(socketPath: string, path: string, signal: AbortSignal) {
+async function healthEndpoint(folder: string): Promise<RequestOptions> {
+  if (!windows) return { socketPath: socket(folder) };
+  const url = await readFile(healthFile(folder), "utf8");
+  const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(url.trim());
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535)
+    throw new Error("Invalid local health address");
+  return { host: "127.0.0.1", port: Number(match[1]) };
+}
+
+function health(endpoint: RequestOptions, path: string, signal: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
-    const req = request({ socketPath, path, signal }, (res) => {
+    const req = request({ ...endpoint, path, signal }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (part) => (body += part));
@@ -109,10 +129,10 @@ function health(socketPath: string, path: string, signal: AbortSignal) {
 export async function tunnelState(folder: string) {
   try {
     const signal = AbortSignal.timeout(3000);
-    const path = socket(folder);
+    const endpoint = await healthEndpoint(folder);
     const [control, ready] = await Promise.all([
-      health(path, "/health/control-plane", signal),
-      health(path, "/readyz", signal),
+      health(endpoint, "/health/control-plane", signal),
+      health(endpoint, "/readyz", signal),
     ]);
     if (/probe (timed out|failed)/.test(ready))
       return "cannot reach this plugin";

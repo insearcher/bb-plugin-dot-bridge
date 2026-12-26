@@ -6,6 +6,12 @@ type EventReader = BbPluginApi["sdk"]["threads"]["events"]["list"];
 type Row = Awaited<ReturnType<EventReader>>[number];
 // `later` means the thread worked again afterwards and left no full report.
 export type Report = { text: string; completedAt: number; later: boolean };
+export type Reply = {
+  threadId: string;
+  turnId: string;
+  seq: number;
+  completedAt: number;
+};
 
 const page = 20;
 const maxPages = 5;
@@ -44,6 +50,49 @@ async function finalMessage(read: EventReader, end: Row, signal: AbortSignal) {
     beforeSeq = last.seq;
     limit = 12;
   }
+}
+
+export async function completedReply(
+  read: EventReader,
+  threadId: string,
+  signal: AbortSignal,
+  expected?: Reply,
+) {
+  const [end] = await read({
+    threadId,
+    order: "desc",
+    types: ["turn/completed", "turn/started"],
+    limit: 1,
+    signal,
+    ...(expected && { beforeSeq: expected.seq + 1 }),
+  });
+  if (
+    !end ||
+    end.type !== "turn/completed" ||
+    end.threadId !== threadId ||
+    end.scope.kind !== "turn" ||
+    end.data.status !== "completed"
+  )
+    return;
+  const reply = {
+    threadId,
+    turnId: end.scope.turnId,
+    seq: end.seq,
+    completedAt: end.createdAt,
+  };
+  if (
+    expected &&
+    (expected.seq !== reply.seq ||
+      expected.turnId !== reply.turnId ||
+      expected.completedAt !== reply.completedAt)
+  )
+    return;
+  const text = await finalMessage(read, end, signal);
+  if (text)
+    return {
+      reply,
+      report: { text, completedAt: end.createdAt, later: false },
+    };
 }
 
 export async function lastReport(

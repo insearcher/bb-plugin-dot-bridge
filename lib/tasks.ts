@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Notice, titleOf, type Granted } from "./desk.ts";
+import type { Reply } from "./last-report.ts";
 
 export const maxTask = 4000;
 const repeat = 10 * 60_000;
@@ -16,6 +17,7 @@ export function tasks(
   allowed: Granted,
   enabled: () => Promise<boolean>,
   notify: (threadId: string, title: string) => Promise<boolean>,
+  recent?: () => Reply | undefined,
 ) {
   const attempts = new Map<string, number>();
   return {
@@ -25,10 +27,16 @@ export function tasks(
       task: string,
       when: When,
       signal: AbortSignal,
+      liveReply?: Reply,
     ) {
       const text = task.trim();
       if (!text) throw new Notice("The task is empty.");
-      const t = await allowed.find(name, signal);
+      const reply = liveReply ?? recent?.();
+      const t = await allowed.find(name, signal, reply);
+      if (signal.aborted || (!liveReply && recent?.() !== reply))
+        throw new Notice(
+          "The call changed. Confirm the recipient with the owner.",
+        );
       // BB may throw after accepting a message, and a client may retry on its
       // own. The same words reach the same thread once.
       const now = Date.now();
@@ -49,7 +57,16 @@ export function tasks(
           // Both modes start a turn when the agent is idle.
           mode: when === "now" ? "steer-if-active" : "queue-if-active",
           originPluginId: bb.pluginId,
-          input: [{ type: "text", mentions: [], text: preface + text }],
+          input: [
+            {
+              type: "text",
+              mentions: [],
+              text:
+                (liveReply
+                  ? "Confirmed by the owner in BB Voice. Ask before irreversible actions.\n\n"
+                  : preface) + text,
+            },
+          ],
         });
         queued = sent.delivery === "queued";
       } catch {
