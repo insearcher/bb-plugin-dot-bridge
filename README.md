@@ -25,9 +25,16 @@ OpenAI does not document how Dot uses custom tools during calls. It works today 
 
 ## Set up
 
-1. From this checkout, install the plugin in place. Keep this directory available to BB.
+1. Install the latest compatible release from GitHub.
 
    ```sh
+   bb plugin install git:https://github.com/insearcher/bb-plugin-dot-bridge.git@^0.1.0
+   ```
+
+   The original `v0.1.0` release supports macOS and Linux. To try the Windows changes before they are released, install from a checkout of this branch. Keep the directory available to BB. For the optional standalone client, also follow the [BB Voice build steps](#bb-voice-on-windows).
+
+   ```sh
+   npm ci
    bb plugin install .
    ```
 
